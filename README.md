@@ -50,7 +50,8 @@ and Australia have it working. If data.jlr.com lists your cars, wherever you are
 for you.
 
 The reverse-engineered InControl connection ran alongside it through 2.x and is gone from 3.0.0,
-the release for 1 December 2026, as announced in the 2.1.2 release notes.
+released in December 2026 as announced in the 2.1.2 release notes. 2.1.8 is the last release with
+it.
 
 ### Owners' right to their own data
 
