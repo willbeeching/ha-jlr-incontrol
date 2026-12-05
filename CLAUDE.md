@@ -106,6 +106,38 @@ floor.
   files at its root because HACS extracts straight into the integration
   directory. Shipping one file for both broke every HACS install in 1.6.1.
 
+## Model choice: Opus orchestrates, cheaper models do the work
+
+Subagent tokens are most of what an agent session costs. Opus (the main session) owns
+the task; Sonnet and Haiku do the hands-on work it hands out. Pass `model` explicitly on
+every subagent spawn: an omitted model inherits the parent's, which is Opus.
+
+| Model | Owns |
+|-------|------|
+| **Opus** (the main session) | Planning and splitting the work, all design (below), writing briefs, reviewing every subagent's diff before it is pushed, root-causing hard bugs, and anything said to a person or posted on a PR or issue |
+| **Sonnet** | Implementation once the design is settled, bug fixes with a known cause, writing tests, fixing CI or review findings once Opus has said what to change, and focused reviews of a bounded diff |
+| **Haiku** | Read-only recon (where is X, who calls Y), reading CI logs to pull out the failure, mechanical edits (renames, regenerating files, applying lint fixes), and summarising long files or transcripts |
+
+- **Design is always Opus.** That covers architecture, how the integration talks to the
+  device or cloud API (polling or push, the coordinator, auth and token refresh), the
+  entity and data model, and everything a person sees: config and options flows, entity
+  names, translations and error messages. Sonnet can build what Opus has specified, but
+  doesn't decide what it looks like or how it behaves.
+- **Start at the cheapest model that can do the job.** Haiku for finding and reading,
+  Sonnet for writing code. Move up a tier only when the cheaper one has failed or the
+  brief can't be written down. Hand a hard problem back to Opus; don't hand it to Sonnet
+  and hope.
+- **Don't spawn for small work.** A lookup whose target you already know, or a fix of a
+  few tool calls, is cheaper done inline than briefed.
+- **Brief like a peer.** A subagent knows only its prompt. Give it the goal, the files,
+  what has been ruled out, the rules in this file it must follow, the checks to run and
+  what to report. A vague brief costs a second run.
+- **One owner per file.** Don't edit or push while a subagent is working on the same
+  files. Send follow-ups to the running agent rather than spawning a second one.
+- **Run independent work in parallel**, in one message, and keep scopes from overlapping.
+- **Opus verifies; it doesn't trust.** A subagent's report is a claim. Read the diff,
+  check the commands it says it ran and their exit codes, then push or report.
+
 ## What is already settled about JLR's data
 
 Re-deriving these has cost days. They are documented at length in
