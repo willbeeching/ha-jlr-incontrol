@@ -208,7 +208,11 @@ the user-facing detail; what matters when changing the code:
   (#63), its list kept out of the recorder with `_unrecorded_attributes` and
   rebuilt after a restart by the first journeys read, which fetches one more
   page only when the last is short of 20. A Range Rover's journey was listed at
-  the first read, five minutes after the end-of-journey fix.
+  the first read, five minutes after the end-of-journey fix. From 16 December
+  2026 JLR answered 404 to journeys for every car checked (#73), the endpoint
+  unchanged in their docs; a car's registered journey sensors are built at
+  startup anyway, the last-journey ones restoring their values and Recent
+  journeys unknown, and a refusal is logged at info once down and once back.
   The broker accepts the exact `/position` topic and delivers fixes on it,
   but only when a journey ends (about 34 seconds after), never during a drive,
   as JLR's own app hides position while driving. Status alone stays as the

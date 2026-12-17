@@ -154,6 +154,13 @@ under `datahub` → `location` (`refused: …` before, `permitted` after).
   refused journeys to every owner account until November 2026. Look in the diagnostics under
   `datahub` → `journeys`: `refused` means JLR still refuse them for that car, and the integration
   asks again once a day.
+- **They stopped updating, or Recent journeys shows unknown after a restart.** On 16 December
+  2026 JLR began answering 404 to journeys for every car checked. The sensors a car already had
+  stay, showing their last values (**Recent journeys** shows unknown until a read succeeds, since
+  its list is not kept across a restart). Home Assistant's log has one info line, "Data Hub
+  journeys for … failing", when the read starts being refused, and another, "working again",
+  when it recovers; diagnostics under `datahub` → `journeys` show the current answer per car.
+  Nothing on your side changes this: the integration asks again once a day.
 - **An old journey.** JLR's list starts on 30 October 2026, so nothing before that appears. The
   integration reads five minutes after the stream reports the journey's end, and again every six
   hours. On a Range Rover the journey was there at that first read, but one owner's recent drives

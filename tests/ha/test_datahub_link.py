@@ -196,7 +196,8 @@ class TestAnOutageInTheLog:
         hub.datahub.status_result = [DataHubError("502"), DataHubError("502"), good]
         with caplog.at_level(logging.DEBUG, logger=datahub_link.__name__):
             await run_status(link)
-        said = self.lines(caplog)
+        # The fake refuses journeys, which is now said at info too, once.
+        said = [line for line in self.lines(caplog) if "journeys" not in line[1]]
         assert [level for level, _ in said] == [logging.INFO, logging.INFO]
         assert "reads failing: 502" in said[0][1]
         assert "reads working again" in said[1][1]

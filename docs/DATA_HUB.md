@@ -110,6 +110,13 @@ data.jlr.com.
   they give none that can be read, and never more than a day. A car JLR refuse journeys for gains no journey
   sensors and is asked again once a day. The answer per car is in diagnostics under `journeys`.
 
+  On 16 December 2026 JLR began answering 404 to journeys for every car checked, though the
+  endpoint is unchanged in their documentation. A refused or failed journeys read is logged at
+  info once, and once more when it recovers; in between it is only in the debug log. A car's
+  journey sensors, once it has them, are kept through a restart: the **Last journey** ones show
+  their last values, and **Recent journeys**, whose list holds coordinates that are kept off
+  disk, shows unknown until the next successful read.
+
   Each journey JLR send includes where it started and ended. Those coordinates are visible in
   one place: the `journeys` attribute of the **Recent journeys** sensor, for the last 20 journeys,
   and so to anyone who can see that entity in Home Assistant. They are not written to Home

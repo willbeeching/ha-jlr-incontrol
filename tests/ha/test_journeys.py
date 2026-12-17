@@ -9,6 +9,8 @@ rest of its sensors must not lose them to the prune on the next restart.
 from __future__ import annotations
 
 import asyncio
+import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -16,10 +18,12 @@ import pytest
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from doubles import KEPT, SOLD, Doubles, FakeDataHub  # noqa: E402
-from homeassistant.core import HomeAssistant  # noqa: E402
+from homeassistant.components.sensor import SensorExtraStoredData  # noqa: E402
+from homeassistant.core import HomeAssistant, State  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
+    mock_restore_cache_with_extra_data,
 )
 
 from custom_components.jlr_incontrol import datahub_link  # noqa: E402
@@ -362,3 +366,151 @@ async def test_the_list_is_kept_out_of_the_recorder(
     assert state.state_info is not None
     assert "journeys" in state.state_info["unrecorded_attributes"]
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+def _restored(entity_id: str, value: Any, **attributes: Any) -> tuple[Any, Any]:
+    """One entity's last state and extra data, as core.restore_state holds."""
+    return (
+        State(entity_id, "" if value is None else str(value), attributes),
+        SensorExtraStoredData(value, None).as_dict(),
+    )
+
+
+class TestRestart:
+    """JLR answered 404 to every car's journeys from 16 December 2026."""
+
+    async def _register_then_restart(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(FakeDataHub, "journeys", ANSWER)
+        await set_up(hass, entry)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        monkeypatch.setattr(
+            FakeDataHub, "journeys", datahub_link.DataHubNotFound("404")
+        )
+
+    async def test_a_registered_car_keeps_its_sensors_and_values(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        await self._register_then_restart(hass, entry, monkeypatch)
+        ended = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
+        mock_restore_cache_with_extra_data(
+            hass,
+            (
+                _restored(SENSORS[0], 12.5),
+                _restored(SENSORS[1], 1200.0),
+                _restored(SENSORS[2], 37.5),
+                _restored(
+                    SENSORS[3],
+                    ended,
+                    started="2026-12-10T09:10:00+00:00",
+                ),
+            ),
+        )
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.runtime_data.datahub.journey_access[KEPT].startswith("refused")
+        distance, duration, speed, end = (hass.states.get(e) for e in SENSORS)
+        assert float(distance.state) == 12.5
+        assert float(duration.state) == 20
+        assert float(speed.state) == 37.5
+        assert end.state == "2026-12-10T09:30:00+00:00"
+        assert end.attributes["started"] == "2026-12-10T09:10:00+00:00"
+        # Not restored: its list holds coordinates, which stay off disk.
+        recent = hass.states.get(RECENT)
+        assert recent.state == "unknown"
+        assert recent.attributes["journeys"] == []
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_a_later_read_replaces_the_restored_values(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        await self._register_then_restart(hass, entry, monkeypatch)
+        mock_restore_cache_with_extra_data(hass, (_restored(SENSORS[0], 12.5),))
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert float(hass.states.get(SENSORS[0]).state) == 12.5
+        link = entry.runtime_data.datahub
+        link.client.journeys_result = ANSWER
+        await link._async_read_journeys({KEPT})
+        await hass.async_block_till_done()
+        assert float(hass.states.get(SENSORS[0]).state) == pytest.approx(32.19)
+        ended = hass.states.get(SENSORS[3])
+        assert ended.attributes["started"] == "2026-11-08T18:00:00+00:00"
+        assert hass.states.get(RECENT).state == "1"
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_a_car_that_never_had_them_gains_none_when_refused(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(
+            FakeDataHub, "journeys", datahub_link.DataHubNotFound("404")
+        )
+        await set_up(hass, entry)
+        assert all(hass.states.get(e) is None for e in (*SENSORS, RECENT))
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_a_refusal_is_said_once_and_so_is_the_recovery(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=datahub_link.__name__)
+        await set_up(hass, entry)
+        link = entry.runtime_data.datahub
+        for _ in range(2):
+            await link._async_read_journeys({KEPT})
+
+        def said(text: str) -> list[logging.LogRecord]:
+            return [
+                r
+                for r in caplog.records
+                if r.levelno == logging.INFO and text in r.getMessage()
+            ]
+
+        assert len(said("journeys for")) == 1
+        assert "failing" in said("journeys for")[0].getMessage()
+        link.client.journeys_result = ANSWER
+        await link._async_read_journeys({KEPT})
+        assert len(said("working again")) == 1
+        assert "journeys for" in said("working again")[0].getMessage()
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_a_failed_read_is_said_once_too(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=datahub_link.__name__)
+        await set_up(hass, entry)
+        link = entry.runtime_data.datahub
+        link.client.journeys_result = datahub_link.DataHubError("500")
+        for _ in range(2):
+            await link._async_read_journeys({KEPT})
+        failing = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.INFO and "journeys for" in r.getMessage()
+        ]
+        assert len(failing) == 1
+        await hass.config_entries.async_unload(entry.entry_id)

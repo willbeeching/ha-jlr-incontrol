@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -1228,12 +1229,13 @@ async def async_setup_entry(
     async_add_vehicle_entities(
         entry, Platform.SENSOR, coordinator, async_add_entities, build, protect
     )
-    _add_journey_sensors(entry, coordinator, async_add_entities, distance_unit)
+    _add_journey_sensors(hass, entry, coordinator, async_add_entities, distance_unit)
 
     _apply_unit_overrides(hass, entry, distance_unit, pressure_unit)
 
 
 def _add_journey_sensors(
+    hass: HomeAssistant,
     entry: JlrConfigEntry,
     coordinator: JlrCoordinator,
     async_add_entities: AddEntitiesCallback,
@@ -1245,15 +1247,45 @@ def _add_journey_sensors(
     a car that is still refused would carry four sensors that never read.
     Energy and fuel used wait for a journey that carries them, so a car JLR
     never send them for does not gain a sensor that never reads either.
+
+    The exception is a sensor already in the entity registry: it is built at
+    once, without a journey. From 16 December 2026 JLR answered 404 to every
+    car's journeys, and a restart then left each registered journey entity
+    as Home Assistant's ``unavailable`` placeholder, the last values lost.
+    A car that never had them still gains none until a read holds a journey.
     """
     link = coordinator.datahub
     if link is None:
         return
     added: set[tuple[str, str]] = set()
+    registry = er.async_get(hass)
+
+    def registered(vin: str, key: str) -> bool:
+        return (
+            registry.async_get_entity_id(Platform.SENSOR, DOMAIN, f"{vin}_{key}")
+            is not None
+        )
 
     @callback
     def add() -> None:
         fresh: list[SensorEntity] = []
+        for vin in list(link.vehicles):
+            if vin not in coordinator.data.get("vehicles", {}):
+                continue
+            if (vin, RECENT_JOURNEYS_KEY) not in added and registered(
+                vin, RECENT_JOURNEYS_KEY
+            ):
+                added.add((vin, RECENT_JOURNEYS_KEY))
+                fresh.append(JlrRecentJourneysSensor(coordinator, vin))
+            for description in JOURNEY_SENSORS:
+                if (vin, description.key) in added or not registered(
+                    vin, description.key
+                ):
+                    continue
+                added.add((vin, description.key))
+                fresh.append(
+                    JlrJourneySensor(coordinator, vin, description, distance_unit)
+                )
         for vin in list(link.recent_journeys):
             if vin not in coordinator.data.get("vehicles", {}):
                 continue
@@ -1452,11 +1484,15 @@ class JlrDataHubReportSensor(JlrDataHubEntity, SensorEntity):
         return link.reports.get(self._vin) if link else None
 
 
-class JlrJourneySensor(JlrDataHubEntity, SensorEntity):
+class JlrJourneySensor(JlrDataHubEntity, RestoreSensor):
     """The car's last journey: distance, duration, average speed, or its end.
 
     From the Data Hub's journeys, which give each in full once the journey is
     over. Nothing here is live: the values change when a journey ends.
+
+    Restored, so that a restart while JLR refuse journeys (every car, from 16
+    December 2026) keeps the last values rather than showing nothing. They
+    give way to the link's the moment it holds a journey for the car.
     """
 
     entity_description: JlrJourneyDescription
@@ -1471,10 +1507,21 @@ class JlrJourneySensor(JlrDataHubEntity, SensorEntity):
         super().__init__(coordinator, vin)
         self.entity_description = description
         self._attr_unique_id = f"{vin}_{description.key}"
+        self._restored_value: Any = None
+        self._restored_started: str | None = None
         if distance_unit and description.device_class == SensorDeviceClass.DISTANCE:
             self._attr_suggested_unit_of_measurement = distance_unit
         if distance_unit and description.device_class == SensorDeviceClass.SPEED:
             self._attr_suggested_unit_of_measurement = _speed_for(distance_unit)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (data := await self.async_get_last_sensor_data()) is not None:
+            self._restored_value = data.native_value
+        if self.entity_description.field == "ended" and (
+            state := await self.async_get_last_state()
+        ):
+            self._restored_started = state.attributes.get("started")
 
     @property
     def _journey(self) -> dict[str, Any]:
@@ -1483,12 +1530,16 @@ class JlrJourneySensor(JlrDataHubEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
+        if not self._journey:
+            return self._restored_value
         return self._journey.get(self.entity_description.field)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         if self.entity_description.field != "ended":
             return None
+        if not self._journey:
+            return {"started": self._restored_started}
         started = self._journey.get("started")
         return {"started": started.isoformat() if started else None}
 
@@ -1521,8 +1572,12 @@ class JlrRecentJourneysSensor(JlrDataHubEntity, SensorEntity):
         return link.recent_journeys.get(self._vin, []) if link else []
 
     @property
-    def native_value(self) -> int:
-        return len(self._recent)
+    def native_value(self) -> int | None:
+        # Not restored, unlike the last-journey sensors: the list holds each
+        # journey's start and end coordinates, which are deliberately kept
+        # off disk (#63), and a restored entity writes its state to
+        # core.restore_state. Unknown until the first read after a restart.
+        return len(self._recent) if self._recent else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

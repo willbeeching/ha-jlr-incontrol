@@ -1144,14 +1144,17 @@ class DataHubLink:
             except (DataHubForbidden, DataHubNotFound) as err:
                 answer = f"refused: {err}"
                 self._journeys_due[vin] = now + JOURNEY_REFUSED_RETRY
+                # Said at info once: from 16 December 2026 JLR answered 404 to
+                # every car, and at debug only, owners lost their last journey
+                # with nothing in the log to say why.
+                self._went_down(f"journeys for {vehicle_label(vin)}", answer)
             except DataHubError as err:
                 # Left due, so the next status read tries again.
-                _LOGGER.debug(
-                    "Data Hub journeys for %s failed: %s", vehicle_label(vin), err
-                )
+                self._went_down(f"journeys for {vehicle_label(vin)}", str(err))
                 continue
             else:
                 answer = "permitted"
+                self._came_back(f"journeys for {vehicle_label(vin)}")
                 self._journeys_due[vin] = now + JOURNEY_INTERVAL
                 latest = latest_journey(items)
                 held = self.journeys.get(vin)

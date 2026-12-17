@@ -130,7 +130,9 @@ The **Last journey** sensors appear only once JLR have answered with a journey f
 account still refused journeys has none. They change when a journey ends, not while one is under
 way: the read follows the position the stream sends at the end of a journey, five minutes later,
 with a read every six hours as a fallback. The last-journey sensors are single readings and carry
-no places; where each journey started and ended is in **Recent journeys**.
+no places; where each journey started and ended is in **Recent journeys**. Once a car has them,
+they are kept through a restart even if JLR refuse journeys at that moment: the last-journey
+sensors show their last values, and **Recent journeys** shows unknown until the next read.
 **Energy used** and **fuel used** come from one optional field in JLR's spec, `energyUsed`, which is
 in kWh or litres depending on the car; each sensor appears only once a journey has carried it, and a
 journey without it reads unknown rather than zero. JLR's journeys carry no MPG, EV distance,
