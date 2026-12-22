@@ -25,6 +25,9 @@ KM_PER_MILE = 1.609344
 # report: what is held is then the same whatever order it came in. REST is read
 # at least hourly, so a car that is used says its unit well within it.
 HELD_FOR = timedelta(days=3)
+# Every different figure given for a time, the last given last. Nearly always
+# one: two mean the stamp does not say which report is which.
+Figures = dict[datetime, list[float]]
 
 
 def _near(first: float, second: float) -> bool:
@@ -37,11 +40,11 @@ def _same(figure: float, km: float) -> bool:
     return abs(figure - km) <= 2.5 + 0.005 * abs(km)
 
 
-def _by_second(held: dict[datetime, float]) -> dict[datetime, set[float]]:
+def _by_second(held: Figures) -> dict[datetime, set[float]]:
     """The figures of each clock second."""
     seconds = defaultdict(set)
-    for when, figure in held.items():
-        seconds[when.replace(microsecond=0)].add(figure)
+    for when, figures in held.items():
+        seconds[when.replace(microsecond=0)].update(figures)
     return seconds
 
 
@@ -49,8 +52,8 @@ class RangeLog:
     """One car's one range, as the stream and REST have given it."""
 
     def __init__(self) -> None:
-        self._sent: dict[datetime, float] = {}
-        self._read: dict[datetime, float] = {}
+        self._sent: Figures = {}
+        self._read: Figures = {}
         # Whether the stream sends miles, None until it is known.
         self.in_miles: bool | None = None
 
@@ -75,8 +78,11 @@ class RangeLog:
         """A REST figure, whose unit is right."""
         self._add(self._read, when, km)
 
-    def _add(self, held: dict[datetime, float], when: datetime, figure: float) -> None:
-        held[when] = figure
+    def _add(self, held: Figures, when: datetime, figure: float) -> None:
+        figures = held.setdefault(when, [])
+        if figure in figures:
+            figures.remove(figure)
+        figures.append(figure)
         since = max((*self._sent, *self._read)) - HELD_FOR
         self._sent = {at: x for at, x in self._sent.items() if at >= since}
         self._read = {at: x for at, x in self._read.items() if at >= since}
@@ -113,19 +119,23 @@ class RangeLog:
         The newest streamed figure where the unit is known, else REST's. One
         that would be REST's own figure in the other unit is passed over: the
         same car's odometer has come in two units a day apart, and the next
-        report that both have will say.
+        report that both have will say. So are two streamed for one time, which
+        may be from two reports. Two that REST gave for one time are not alike:
+        it is read one answer after another, and the last is what it says now.
         """
         latest = max(self._read, default=None)
         if self.in_miles is not None:
             for when in sorted(self._sent, reverse=True):
                 if latest is not None and when <= latest:
                     break
-                figure = self._sent[when]
+                if len(self._sent[when]) > 1:
+                    continue
+                (figure,) = self._sent[when]
                 miles = round(figure * KM_PER_MILE, 1)
                 km, other = (miles, figure) if self.in_miles else (figure, miles)
                 if latest is not None:
-                    read = self._read[latest]
+                    read = self._read[latest][-1]
                     if _near(other, read) and not _near(km, read):
                         continue
                 return km, when
-        return None if latest is None else (self._read[latest], latest)
+        return None if latest is None else (self._read[latest][-1], latest)

@@ -94,6 +94,42 @@ class TestTheUnit:
         log = log_of(("sent", 0, 100), ("sent", 0.5 / 60, 161), ("read", 0, 161))
         assert log.in_miles is None
 
+    def test_two_figures_for_one_time_say_nothing(self) -> None:
+        # The second took the first one's place, and which was second made 4 km
+        # into 6.4: a stamp of whole seconds can be on two reports.
+        for one, two in ((4.0, 6.4), (100.0, 161.0), (60.0, 97.0)):
+            events: list[Event] = [
+                ("sent", 0, 300),
+                ("read", 0, 300),
+                ("sent", 60, one),
+                ("sent", 60, two),
+                ("read", 60, one),
+                ("read", 60, two),
+                ("sent", 90, 50),
+            ]
+            for order in permutations(events):
+                log = log_of(*order)
+                assert log.in_miles is False, order
+                assert log.shown() == (50, at(90)), order
+
+    def test_a_streamed_time_with_two_figures_is_passed_over(self) -> None:
+        log = log_of(("sent", 0, 300), ("read", 0, 300), ("sent", 30, 280))
+        for figures in ((250, 240), (240, 250)):
+            for figure in figures:
+                log.streamed(at(60), figure)
+            assert log.shown() == (280, at(30))
+            assert log.waiting
+
+    def test_of_two_reads_of_one_time_the_last_is_shown(self) -> None:
+        log = log_of(("read", 0, 300), ("read", 0, 320))
+        assert log.shown() == (320, at(0))
+        log.read(at(0), 300)
+        assert log.shown() == (300, at(0))
+
+    def test_the_same_figure_again_is_no_conflict(self) -> None:
+        log = log_of(*[("sent", 0, 379), ("read", 0, 610)] * 3)
+        assert log.in_miles is True
+
     def test_a_known_unit_takes_two_reports_running_to_change(self) -> None:
         log = log_of(("sent", 0, 610), ("read", 0, 610))
         log.streamed(at(60), 373)
@@ -308,12 +344,12 @@ def test_any_figures_at_all_end_the_same_in_any_order() -> None:
             )
             for _ in range(5)
         ]
-        # One figure to a report from each side.
-        events = list(
-            {(kind, when): (kind, when, x) for kind, when, x in events}.values()
-        )
+        # Of two REST reads of one time the last is shown, so there the order
+        # does matter; not to the unit.
+        reads = [when for kind, when, _ in {*events} if kind == "read"]
+        reread = len(reads) > len({*reads})
         ends = {
-            (log.in_miles, log.shown(), log.waiting)
+            (log.in_miles, None if reread else (log.shown(), log.waiting))
             for log in (log_of(*order) for order in permutations(events))
         }
         assert len(ends) == 1, events
