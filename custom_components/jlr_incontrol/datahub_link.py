@@ -2040,10 +2040,10 @@ class DataHubLink:
             if when is None:
                 self.stats["untimed"] += 1
                 self.stats["untimed_format"] = _time_format(item.get("timestamp"))
-            if name in _REST_DISTANCE_METRES and _labelled_km(item.get("unit")):
+            if name in _REST_DISTANCE_METRES and item.get("unit"):
                 # Late or not: an older one still says which unit they are in.
                 self.stats["units"][name] = str(item["unit"])
-                if when and self._streamed_range(vin, name, item.get("value"), when):
+                if when and self._streamed_range(vin, name, item, when):
                     if self._note_report(vin, when):
                         changed = True
                     if not battery and self._note_status_report(vin, when):
@@ -2153,12 +2153,24 @@ class DataHubLink:
     def _range(self, vin: str, name: str) -> RangeLog:
         return self._ranges.setdefault(vin, {}).setdefault(name, RangeLog())
 
-    def _streamed_range(self, vin: str, name: str, value: Any, when: datetime) -> bool:
-        """Take in a range labelled km. True if it is now the one shown."""
-        number = _finite(value)
-        if number is None:
-            return False
-        self._range(vin, name).streamed(when, number)
+    def _streamed_range(
+        self, vin: str, name: str, item: dict[str, Any], when: datetime
+    ) -> bool:
+        """Take in a range with a unit. True if it is now the one shown.
+
+        A label of km may mean miles. Any other has not been wrong, and is as
+        good as a REST figure: held apart from the rest, one of 482.8 km gave
+        way to an older message's 300 for the same time.
+        """
+        unit, value = item.get("unit"), item.get("value")
+        if _labelled_km(unit):
+            if (number := _finite(value)) is None:
+                return False
+            self._range(vin, name).streamed(when, number)
+        else:
+            if (number := _finite(_in_rest_units(name, value, unit))) is None:
+                return False
+            self._range(vin, name).read(when, number)
         self._show_range(vin, name)
         shown: datetime | None = self.signals.get(vin, {}).get(name, {}).get("time")
         return shown == when
@@ -2166,7 +2178,8 @@ class DataHubLink:
     def _show_range(self, vin: str, name: str) -> None:
         """Hold the figure the log says to show, in place of what is held.
 
-        Never over a newer one streamed with a label that can be believed.
+        Never over what did not come from it and is as new: a REST null, or a
+        figure streamed without a unit.
         """
         shown = self._range(vin, name).shown()
         signals = self.signals.setdefault(vin, {})
@@ -2175,7 +2188,7 @@ class DataHubLink:
             return
         km, when = shown
         since = held.get("time")
-        if since and since > when and not held.get("judged"):
+        if since and since >= when and not held.get("judged"):
             return
         signals[name] = {
             "value": int(km) if km.is_integer() else km,

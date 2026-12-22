@@ -14,6 +14,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from itertools import permutations
 from typing import Any
 
 import pytest
@@ -1438,20 +1439,56 @@ class TestStreamedRanges:
         assert shown()[0] == "610"
         assert link.stats["unconverted"] == 1
 
-    async def test_a_newer_figure_labelled_miles_is_left_alone(
+    @pytest.mark.parametrize("known", [None, 610, 379])
+    async def test_a_figure_labelled_miles_stands_in_any_order(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        known: int | None,
+    ) -> None:
+        """That label has not been wrong, whatever unit "km" turns out to be."""
+
+        def sent(link: DataHubLink, when: str, value: int, unit: str) -> None:
+            moment = datahub_link._parse_time(f"2026-11-07T{when}Z")
+            at = str(int(moment.timestamp() * 1000))
+            link._on_message(TOPIC, in_unit(self.TOTAL, at, value, unit))
+
+        messages = [
+            ("10:00:00", 300, "miles"),
+            # For the same time: 482.8 km once gave way to its 300.
+            ("10:00:00", 300, "km"),
+            ("09:30:00", 550, "km"),
+            ("09:40:00", 320, "mi"),
+        ]
+        for order in permutations(messages):
+            link, shown = await self._link(hass, linked, hub)
+            if known is not None:
+                self._stream(link, "09:00:00", known)
+            for when, value, unit in order:
+                sent(link, when, value, unit)
+            assert shown()[0] == "482.8", order
+
+    async def test_a_range_in_a_unit_not_known_here_is_left_for_rest(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
-        # That label has not been wrong, so it is converted and shown at once,
-        # and an older one of the other kind does not replace it.
         link, shown = await self._link(hass, linked, hub)
-        self._stream(link, "09:00:00", 610)
-        at = str(
-            int(datahub_link._parse_time("2026-11-07T10:00:00Z").timestamp() * 1000)
-        )
-        link._on_message(TOPIC, in_unit(self.TOTAL, at, 300, "miles"))
-        assert shown()[0] == "482.8"
-        self._stream(link, "09:30:00", 550)
-        assert shown()[0] == "482.8"
+        moment = datahub_link._parse_time("2026-11-07T10:00:00Z")
+        at = str(int(moment.timestamp() * 1000))
+        link._on_message(TOPIC, in_unit(self.TOTAL, at, 300, "furlong"))
+        assert shown()[0] == "610"
+        assert link.stats["unconverted"] == 1
+
+    async def test_a_newer_null_is_not_replaced_by_an_older_figure(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, _ = await self._link(hass, linked, hub)
+        self._answers(hub, "10:00:00", 610, 80)
+        hub.datahub.status_result["Vehicle"]["Powertrain"]["Range"] = None
+        await link._async_read_status()
+        for when in ("09:30:00", "10:00:00"):
+            self._stream(link, when, 600)
+            assert link.signals[KEPT][self.TOTAL]["value"] is None
 
 
 class TestWhatTheStreamProves:

@@ -75,7 +75,7 @@ class RangeLog:
         self._add(self._sent, when, figure)
 
     def read(self, when: datetime, km: float) -> None:
-        """A REST figure, whose unit is right."""
+        """A REST figure, or one streamed in a unit that is right."""
         self._add(self._read, when, km)
 
     def _add(self, held: Figures, when: datetime, figure: float) -> None:

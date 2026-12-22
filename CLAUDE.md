@@ -316,7 +316,8 @@ the user-facing detail; what matters when changing the code:
   before, so no order of arrival changes it; keep it that way, and keep the
   tests that try every order. A figure that would be REST's own in the other
   unit is passed over until the next shared report, in case a car changes unit
-  as the odometer has. Service distances go through the same path.
+  as the odometer has. A range streamed with a label other than km goes into the
+  same log as a trusted figure. Service distances go through the same path.
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;
