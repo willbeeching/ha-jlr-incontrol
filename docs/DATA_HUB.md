@@ -108,8 +108,8 @@ data.jlr.com.
   stream waits for the first status read so that it knows which cars those are, and a car that
   starts answering later is added at the next stream session. If the broker refuses a
   subscription with `ev` in it, `ev` is left out for 24 hours. If it refuses the one filter but
-  keeps the connection, `ev` is just not listed as subscribed. Messages on `ev` do not count
-  towards the stream having delivered, so they never make status reads hourly. Diagnostics show
+  keeps the connection, `ev` is just not listed as subscribed. Neither messages on `ev` nor reads of
+  the EV endpoint count when judging whether the stream delivers the car's status. Diagnostics show
   the categories subscribed per car under `topics`, and `stream_categories` shows what the stream
   token says it may carry, if it says anything. No message on `ev` has been seen on a real car
   yet.

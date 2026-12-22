@@ -224,8 +224,9 @@ The stream can also carry battery and charging readings (from 3.0.2, not yet see
 car), under other names. Where it and the EV endpoint disagree about charging or the plug, the
 newer one is shown: **Charging** and **Charging cable connected** take the newer answer, and
 **Charging status** and **Plugged in** are worked out from it. **Battery** keeps the displayed
-charge until a newer true charge has moved more than 2 points from the one that went with it. An
-empty or unknown reading overrules nothing.
+charge until a newer true charge has moved more than 2 points from the one that went with it, and
+a displayed charge that arrives late never replaces a newer true one. An empty or unknown reading
+overrules nothing, and a charge outside 0 to 100 is not shown.
 
 Unfitted hardware commonly reports `UNKNOWN`, which would otherwise read as "window open" or
 "warning active". Those map to *unknown* rather than to a state.

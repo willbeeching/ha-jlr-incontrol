@@ -263,7 +263,12 @@ _NOT_CHARGING = (
     "WAITINGTOCHARGE",
     "NOTCHARGING",
     "FAULT",
+    # Plugged in, with the wallbox not yet giving power.
+    "INITIALIZATION",
 )
+# The words for no reading at all. Any other word not known here is a status
+# nobody has seen yet, and is passed on so that it gets reported.
+_NO_READING = ("", "UNKNOWN", "NO MESSAGE")
 
 
 def _says(name: str, value: Any) -> tuple[bool | None, bool | None]:
@@ -343,10 +348,13 @@ def outranked_readings(held: Mapping[str, Mapping[str, Any]]) -> set[str]:
         shown is not None
         and newer(CHARGE_CURRENT, CHARGE_DISPLAYED)
         and usable_battery(CHARGE_CURRENT, charge)
-        and usable_battery(CHARGE_CURRENT, shown.get("beside"))
     ):
-        apart = abs(float(charge) - float(shown["beside"]))
-        if apart > _CHARGE_STEP:
+        # With no true charge known to go with it, the newer reading wins.
+        beside: Any = shown.get("beside")
+        if (
+            not usable_battery(CHARGE_CURRENT, beside)
+            or abs(float(charge) - float(beside)) > _CHARGE_STEP
+        ):
             outranked.add(CHARGE_DISPLAYED)
     return outranked
 
@@ -362,7 +370,9 @@ def current_values(held: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """The held signals' values, as the newest readings have it.
 
     A contradicted flag takes the newest answer given, rather than leaving its
-    entity unknown; anything else contradicted is left out.
+    entity unknown; anything else contradicted is left out. So is a reading
+    that says nothing where another can stand in for it: a displayed charge of
+    -1 was shown over a valid true charge of 65.
     """
     outranked = outranked_readings(held)
     said = _charging_said(held)
@@ -412,6 +422,29 @@ def current_values(held: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
         plugged = latest(0)
         if plugged is not None:
             values[_PLUG_NAMES[1]] = plugged
+
+    for name in (CHARGE_CURRENT, CHARGE_DISPLAYED):
+        value = values.get(name)
+        if value is None or usable_battery(name, value):
+            continue
+        # Said to be unknown rather than left out when nothing stands in: a
+        # car with no charge at all reads as one with no battery, and loses
+        # its battery entities.
+        values[name] = "UNKNOWN"
+        if name == CHARGE_DISPLAYED and usable_battery(
+            CHARGE_CURRENT, values.get(CHARGE_CURRENT)
+        ):
+            del values[name]
+    if _text(values.get(_CHARGING_STATUS)).upper() in _NO_READING:
+        flags = [_text(values.get(n)).upper() for n in (_IS_CHARGING, *_PLUG_NAMES)]
+        charging, plugs_say = flags[0], flags[1:]
+        # Only where _charging_in_socket_terms has enough to say instead.
+        if (
+            charging == "TRUE"
+            or "FALSE" in plugs_say
+            or (charging == "FALSE" and "TRUE" in plugs_say)
+        ):
+            del values[_CHARGING_STATUS]
     return values
 
 

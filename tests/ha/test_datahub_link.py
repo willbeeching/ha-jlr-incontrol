@@ -3012,6 +3012,20 @@ class TestTheBatteryTopic:
         link._on_message(TOPIC, message(fuel, "2026-11-07T10:00:00Z", 41))
         assert link.stats["fresh"] == 1
 
+    async def test_an_ev_read_newer_than_the_status_does_not_hide_the_stream(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # The status read says 09:00 and the battery, charging since, 11:00.
+        link, _ = bare_link(hass, linked, 1)
+        hub.datahub.ev_result = ev_answer("11:00")
+        await link._async_read_status()
+        assert link.reports[KEPT].hour == 11
+        fuel = "Vehicle.Powertrain.FuelSystem.RelativeLevel"
+        link._on_message(TOPIC, message(fuel, "2026-11-07T09:00:00Z", 41))
+        assert link.stats["fresh"] == 0
+        link._on_message(TOPIC, message(fuel, "2026-11-07T10:00:00Z", 40))
+        assert link.stats["fresh"] == 1
+
     async def test_a_filter_refused_on_its_own_is_not_listed(
         self,
         hass: HomeAssistant,
@@ -3263,6 +3277,48 @@ class TestTheNewerReadingWins:
         stream(shown, "10:31", 83)
         assert seen[-1]["EV_STATE_OF_CHARGE"] == "83"
         assert await wait() == datahub_link.STATUS_INTERVAL
+
+    async def test_a_displayed_charge_delivered_late_does_not_replace_a_newer_read(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        seen: list[dict[str, str]] = []
+        link = DataHubLink(hass, linked, on_status=lambda _, s, _t: seen.append(s))
+        hub.datahub.ev_result = ev_answer("12:00", 80)
+        await link._async_read_status()
+        shown = f"{BATTERY}StateOfCharge.Displayed"
+        link._on_message(EV_TOPIC, message(shown, "2026-11-07T10:00:00Z", 55))
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "80"
+        # And again once a displayed charge was already held.
+        link._on_message(EV_TOPIC, message(shown, "2026-11-07T10:30:00Z", 58))
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "80"
+        link._on_message(EV_TOPIC, message(shown, "2026-11-07T12:05:00Z", 84))
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "84"
+
+    async def test_what_is_shown_is_what_the_stream_is_judged_on(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        seen: list[dict[str, str]] = []
+        link = DataHubLink(hass, linked, on_status=lambda _, s, _t: seen.append(s))
+        hub.datahub.ev_result = ev_answer("09:00", 60, IsCharging=False)
+        await link._async_read_status()
+
+        def stream(name: str, when: str, value: Any) -> None:
+            sent = message(f"{BATTERY}{name}", f"2026-11-07T{when}:00Z", value)
+            link._on_message(EV_TOPIC, sent)
+
+        stream("Charging.IsCharging", "10:00", True)
+        stream("StateOfCharge.Displayed", "10:00", -1)
+        # Only the read's 60 is on show, and the stream has not brought it.
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "60"
+        assert not link._battery_streams(KEPT)
+        stream("StateOfCharge.Current", "10:01", 65)
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "65"
+        assert link._battery_streams(KEPT)
+        # A status word not known here is passed on, and proves nothing.
+        stream("Charging.Status", "10:02", "NEWWORD")
+        stream("Charging.Status", "10:03", "NEWWORD")
+        assert seen[-1]["EV_CHARGING_STATUS"] == "NEWWORD"
+        assert not link._battery_streams(KEPT)
 
     async def test_a_displayed_charge_sent_with_the_true_one_pairs_with_it(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles

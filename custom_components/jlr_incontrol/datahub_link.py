@@ -813,9 +813,10 @@ class DataHubLink:
         self._alpn_context: ssl.SSLContext | None = None
         # The newest time the car itself reported, per VIN, from either source.
         self.reports: dict[str, datetime] = {}
-        # The same without what "ev" topics brought, which is what the stream
-        # is judged on: a report split across topics, battery first, left its
-        # status "no newer" than the report and never fresh.
+        # The same without the battery's, from the "ev" topic or the EV
+        # endpoint, which is what the stream is judged on: a report split
+        # across topics, battery first, left its status "no newer" than the
+        # report and never fresh.
         self._status_reports: dict[str, datetime] = {}
         # Latest value and vehicle time per signal, per VIN. Names and times go
         # into diagnostics; the values stay here.
@@ -975,22 +976,22 @@ class DataHubLink:
         """Whether the stream has delivered what the battery entities show."""
         held = self.signals.get(vin, {})
         streamed = self._battery_streamed.get(vin, set())
-        # The one shown is the first that says anything: to_status skips a
-        # null, and the stand-in is shown in its place. A streamed reading that
-        # a newer REST one has overtaken is not being shown either, and the
-        # stream is behind.
+        # Judged on the values the entities are given, so that the two cannot
+        # differ: a displayed charge of -1 was on show while the true charge
+        # behind it counted as the battery streaming. A flag that a newer
+        # reading has overtaken is given that one's answer, and is behind.
+        values = current_values(held)
         outranked = outranked_readings(held)
-        usable = {
-            name
-            for pair in _BATTERY_PAIRS
-            for name in pair
-            if name in held and usable_battery(name, held[name]["value"])
-        }
-        return all(
-            (shown := next((n for n in pair if n in usable), None)) in streamed
-            and shown not in outranked
-            for pair in _BATTERY_PAIRS
-        )
+
+        def streams(pair: tuple[str, str]) -> bool:
+            shown = next((n for n in pair if values.get(n) is not None), None)
+            return (
+                shown in streamed
+                and shown not in outranked
+                and usable_battery(shown, values[shown])
+            )
+
+        return all(streams(pair) for pair in _BATTERY_PAIRS)
 
     def _battery_awaits_stream(self) -> bool:
         """Whether a car's battery still depends on the EV endpoint."""
@@ -1635,8 +1636,13 @@ class DataHubLink:
             date=dt_util.as_local(expires).date().isoformat(),
         )
 
-    def _merge(self, vin: str, body: dict[str, Any]) -> None:
-        """A REST answer's signals into what is held, newer values kept."""
+    def _merge(self, vin: str, body: dict[str, Any], *, battery: bool = False) -> None:
+        """A REST answer's signals into what is held, newer values kept.
+
+        ``battery`` marks the EV endpoint's answer. Its time says nothing of
+        the car's status: counted as one, it made every status the stream then
+        brought "no newer", and the stream never proved itself.
+        """
         snapshot = _parse_time(body.get("timestamp"))
         signals = self.signals.setdefault(vin, {})
         flat = _flatten(body.get("Vehicle"), "Vehicle")
@@ -1677,13 +1683,16 @@ class DataHubLink:
         self._note_charge_beside(vin)
         if snapshot:
             self._note_report(vin, snapshot)
-            self._note_status_report(vin, snapshot)
+            if not battery:
+                self._note_status_report(vin, snapshot)
 
     def _note_charge_beside(self, vin: str) -> None:
         """Keep, with the displayed charge, the true charge that goes with it.
 
         It is what a later true charge is measured against, to tell a car that
-        has charged from the usual gap between the two.
+        has charged from the usual gap between the two. Never a true charge
+        from well after the displayed one: a 55 streamed two hours late was
+        paired with the 80 already read since, and shown over it.
         """
         held = self.signals.get(vin, {})
         shown, true = held.get(CHARGE_DISPLAYED), held.get(CHARGE_CURRENT)
@@ -1691,8 +1700,7 @@ class DataHubLink:
             return
         if not usable_battery(CHARGE_CURRENT, true["value"]):
             return
-        apart = abs((shown["time"] - true["time"]).total_seconds())
-        if apart <= _CHARGE_TOGETHER or "beside" not in shown:
+        if (true["time"] - shown["time"]).total_seconds() <= _CHARGE_TOGETHER:
             shown["beside"] = true["value"]
 
     async def _async_read_ev(self, vin: str, token: str) -> bool:
@@ -1744,7 +1752,7 @@ class DataHubLink:
                 )
             return vin in self.ev
         else:
-            self._merge(vin, body)
+            self._merge(vin, body, battery=True)
             answer = "permitted"
             self._ev_due[vin] = 0.0
         self._ev_failures.pop(vin, None)

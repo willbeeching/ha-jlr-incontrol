@@ -235,8 +235,8 @@ the user-facing detail; what matters when changing the code:
   topics diagnostics lists, with no retry. The stream waits for the first status
   read, failed or not, to know which cars to ask for. Messages on `ev` never
   count in `stats["fresh"]`, which is judged on a report time kept without them
-  (`_status_reports`): a report split across topics, `ev` first, otherwise left
-  its status "no newer". The stream token's `categories` claim is only
+  or the EV endpoint's reads (`_status_reports`): a report split across topics,
+  `ev` first, or a car read while charging otherwise left its status "no newer". The stream token's `categories` claim is only
   reported in diagnostics (`stream_categories`): nobody has documented it, so
   do not gate on it.
   REST and the stream name charging differently, so the newer reading wins
@@ -246,7 +246,13 @@ the user-facing detail; what matters when changing the code:
   entities unknown; the status and method are rebuilt from it), and the displayed
   charge gives way to the true one only when that is newer and more than 2
   points from the value that went with it (`beside`), which keeps the level
-  from flapping between the two.
+  from flapping between the two. `beside` is never a true charge from more than
+  a minute after the displayed one, and without one the newer reading wins: a
+  55 streamed two hours late was once shown over the 80 read since. An invalid
+  charge gives way to a valid one at any age, and reads `UNKNOWN`, never
+  missing, when there is none: missing means no battery, and deletes entities.
+  `_battery_streams` judges `current_values`, so it cannot differ from what is
+  shown.
   While any permitted car's shown charge and
   charging signals (`_BATTERY_PAIRS`) have not each arrived on the stream as a
   reading newer than the one held, the status loop stays at the 15-minute rate

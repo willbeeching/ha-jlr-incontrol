@@ -348,6 +348,7 @@ class TestCurrentValues:
         [
             (("Charging.Status", "CHARGING"), ("Charging.IsCharging", False)),
             (("Charging.Status", "PAUSED"), ("Charging.IsCharging", True)),
+            (("Charging.Status", "INITIALIZATION"), ("Charging.IsCharging", True)),
             (("Charging.Status", "FAULT"), (FLAG, False)),
             (("Charging.Status", "UNKNOWN"), ("Charging.Method", "NOTCONNECTED")),
             (("Charging.Status", "UNKNOWN"), ("Charging.IsCharging", True)),
@@ -423,6 +424,52 @@ class TestCurrentValues:
         if name != older:
             assert current_values(signals)[f"{BATTERY}{older}"] is True
 
+    @pytest.mark.parametrize("displayed", [-1, 101, "UNKNOWN", "NaN"])
+    @pytest.mark.parametrize("when", [1, 2])
+    def test_an_invalid_displayed_charge_gives_way_to_a_valid_true_one(
+        self, displayed: object, when: int
+    ) -> None:
+        signals = held(
+            ("StateOfCharge.Displayed", displayed, when),
+            ("StateOfCharge.Current", 65, 1),
+        )
+        assert to_status(current_values(signals), None)["EV_STATE_OF_CHARGE"] == "65"
+
+    def test_no_valid_charge_is_unknown_and_not_missing(self) -> None:
+        # Missing reads as a car with no battery, which loses its entities.
+        signals = held(("StateOfCharge.Displayed", -1, 1))
+        status = to_status(current_values(signals), None)
+        assert status["EV_STATE_OF_CHARGE"] == "UNKNOWN"
+        signals = held(("StateOfCharge.Current", 255, 1))
+        status = to_status(current_values(signals), None)
+        assert status["EV_STATE_OF_CHARGE"] == "UNKNOWN"
+        assert status["EV_STATE_OF_CHARGE_ACTUAL"] == "UNKNOWN"
+
+    @pytest.mark.parametrize("word", ["", "UNKNOWN", "No Message"])
+    @pytest.mark.parametrize(
+        ("charging", "plugged", "status"),
+        [
+            (True, None, "CHARGING"),
+            (False, True, "NOTCHARGING"),
+            (False, False, "NOTCONNECTED"),
+        ],
+    )
+    def test_an_empty_status_gives_way_to_flags_that_say(
+        self, word: str, charging: bool, plugged: bool | None, status: str
+    ) -> None:
+        signals = held(
+            ("Charging.Status", word, 1),
+            ("Charging.IsCharging", charging, 1),
+            (FLAG, plugged, 1),
+        )
+        result = to_status(current_values(signals), None)
+        assert result["EV_CHARGING_STATUS"] == status
+
+    def test_a_status_nobody_has_seen_is_passed_on(self) -> None:
+        # The sensor asks for it to be reported.
+        readings = (("Charging.Status", "NEWWORD", 1), ("Charging.IsCharging", True, 1))
+        assert "Charging.Status" in kept(*readings)
+
     def test_the_plug_is_remembered_when_only_the_status_knew_it(self) -> None:
         signals = held(
             ("Charging.Status", "CHARGING", 1), ("Charging.IsCharging", False, 2)
@@ -444,8 +491,9 @@ class TestCurrentValues:
             (40, 66, 2, False),
             (80, 66, 1, True),
             (80, 66, 0, True),
-            (80, None, 2, True),
-            (80, "UNKNOWN", 2, True),
+            # No true charge known to go with it: the newer reading wins.
+            (80, None, 2, False),
+            (80, None, 1, True),
             ("UNKNOWN", 66, 2, True),
         ],
     )
