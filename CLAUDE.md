@@ -250,16 +250,18 @@ the user-facing detail; what matters when changing the code:
   a minute after the displayed one, and without one the newer reading wins: a
   55 streamed two hours late was once shown over the 80 read since. An invalid
   charge gives way to a valid one at any age, and reads `UNKNOWN`, never
-  missing, when there is none: missing means no battery, and deletes entities.
+  missing, when there is none: a car with no charge key is set up without its
+  battery entities.
   `_battery_streams` judges `current_values`, so it cannot differ from what is
   shown.
-  A null leaves its key out of the status, which setup would take as the car
-  not having the thing, and `_prune` deletes on that. So setup asks the link for
-  the keys that are null rather than absent (`unsaid_keys`, an empty answer and
-  a plug-in's refused EV endpoint included) and keeps what is already
-  registered for them, as unknown. A null never creates an entity: unfitted
-  hardware is null too. A hybrid restarted on a null charge lost its battery
-  sensor.
+  A status key missing from an answer is never a reason to delete an entity:
+  one null charge, one left out and one status with only the VIN in it each
+  deleted sensors at a restart. Setup builds a second time assuming every key the
+  Data Hub can fill (`vss.FILLABLE_KEYS`, a battery's only for a car that plugs
+  in or whose EV endpoint answers) and keeps what of that is already
+  registered, as unknown; nothing is created on the assumption. `_prune` is
+  left with what nothing can fill any more and what the car's own details rule
+  out.
   While any permitted car's shown charge and
   charging signals (`_BATTERY_PAIRS`) have not each arrived on the stream as a
   reading newer than the one held, the status loop stays at the 15-minute rate

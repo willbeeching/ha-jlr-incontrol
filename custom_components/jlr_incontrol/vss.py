@@ -428,8 +428,8 @@ def current_values(held: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
         if value is None or usable_battery(name, value):
             continue
         # Said to be unknown rather than left out when nothing stands in: a
-        # car with no charge at all reads as one with no battery, and loses
-        # its battery entities.
+        # car with no charge at all reads as one with no battery, and is not
+        # given its battery entities when first set up.
         values[name] = "UNKNOWN"
         if name == CHARGE_DISPLAYED and usable_battery(
             CHARGE_CURRENT, values.get(CHARGE_CURRENT)
@@ -570,25 +570,20 @@ _ALSO_FILLS = {
 }
 
 
-def unsaid_keys(signals: Mapping[str, Any], status: Mapping[str, str]) -> set[str]:
-    """The status keys the car has signals for that say nothing just now.
-
-    A null leaves its key out of the status, as if the car did not have the
-    thing, and an entity whose key is missing at startup is deleted. This is
-    how setup tells the two apart. A null for a whole branch counts for
-    everything under it.
-    """
-    fills = {f"Vehicle.{name}": (key,) for name, key in RENAMES.items()}
+def _fillable() -> tuple[frozenset[str], frozenset[str]]:
+    battery: set[str] = set()
+    other: set[str] = set()
+    for name, key in RENAMES.items():
+        name = f"Vehicle.{name}"
+        (battery if name.startswith(_BATTERY) else other).add(key)
     for name, keys in _ALSO_FILLS.items():
-        fills[name] = (*fills.get(name, ()), *keys)
-    empty = tuple(f"{name}." for name, value in signals.items() if value is None)
-    return {
-        key
-        for name, keys in fills.items()
-        if name in signals or name.startswith(empty)
-        for key in keys
-        if key not in status
-    }
+        (battery if name.startswith(_BATTERY) else other).update(keys)
+    return frozenset(battery | other), frozenset(battery - other)
+
+
+# Every status key the Data Hub can fill, and those only a battery fills. One
+# missing from an answer may be in the next; one not here never comes.
+FILLABLE_KEYS, BATTERY_KEYS = _fillable()
 
 
 def usable_battery(name: str, value: Any) -> bool:

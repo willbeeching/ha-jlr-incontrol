@@ -3,11 +3,14 @@
 Every entity below is created only if the vehicle actually reports the status key behind it.
 Two cars on the same account will not necessarily have the same entities, and that is
 deliberate: an entity backed by a key a car never sends would sit unavailable forever, which
-reads like a fault rather than an absence. The same applies in reverse — an entity an older
-version created for a key your car does not report is deleted the first time the new version
-sees a snapshot from that car, rather than left behind greyed out. The EV entities are the one
-exception: they are kept unless the car has actually reported its fuel type, because that
-judgement otherwise rests on a heuristic and deleting is not undoable.
+reads like a fault rather than an absence.
+
+Once a car has an entity, a reading going missing does not remove it. JLR's answers can leave
+things out, so from 3.0.2 the entity stays, with its name and settings, and shows *unknown* until
+the reading comes back. Entities are deleted only when nothing can fill them any more, or when the
+car's own details rule them out: rear doors on a two-door, AdBlue on a petrol car that reports no
+AdBlue left to count down, or charging on a car whose fuel type has no plug and whose battery data
+JLR do not answer for. The EV entities are also kept whenever the fuel type is not known.
 
 ## Where the data comes from
 
@@ -228,8 +231,7 @@ charge until a newer true charge has moved more than 2 points from the one that 
 a displayed charge that arrives late never replaces a newer true one. An empty or unknown reading
 overrules nothing, and a charge outside 0 to 100 is not shown.
 
-A reading JLR send empty shows *unknown*. If that is the case when Home Assistant starts, an entity
-the car already has is kept, with its name and settings; an entity it never had is not created.
+A reading JLR send empty shows *unknown*.
 
 Unfitted hardware commonly reports `UNKNOWN`, which would otherwise read as "window open" or
 "warning active". Those map to *unknown* rather than to a state.

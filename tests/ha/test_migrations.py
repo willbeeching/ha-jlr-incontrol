@@ -110,26 +110,51 @@ class TestEntitiesForHardwareTheCarDoesNotHave:
 class TestEntitiesTheCarStoppedReporting:
     """The general case the hand-maintained removal lists could never cover.
 
-    Every one of these entities is gated on a status key. A car that does not
-    report the key — a petrol Defender and its diesel-only AdBlue pair, seen
-    live — kept whatever an earlier, less careful version had already created.
+    What nothing can send any more goes. What is only missing from the answer
+    in hand stays: it was deleted too, until one partial answer from the Data
+    Hub took a hybrid's battery sensor and a car's fuel level with it.
     """
 
-    async def test_a_sensor_for_a_key_the_car_never_sends_goes(
-        self, hass: HomeAssistant, entry: MockConfigEntry, doubles: Doubles
+    @pytest.mark.parametrize(
+        ("platform", "key"),
+        [
+            # Not made by this version at all.
+            ("sensor", "from_an_old_version"),
+            ("binary_sensor", "from_an_old_version"),
+            # Made from a key only the InControl socket sent.
+            ("binary_sensor", "ev_preconditioning"),
+        ],
+    )
+    async def test_an_entity_nothing_can_fill_goes(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        doubles: Doubles,
+        platform: str,
+        key: str,
     ) -> None:
-        stale = plant(hass, entry, "sensor", "adblue_range")
+        stale = plant(hass, entry, platform, key)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         assert not survives(hass, stale)
 
-    async def test_a_binary_sensor_for_a_key_the_car_never_sends_goes(
-        self, hass: HomeAssistant, entry: MockConfigEntry, doubles: Doubles
+    @pytest.mark.parametrize(
+        ("platform", "key"),
+        [("sensor", "adblue_range"), ("binary_sensor", "adblue_warning")],
+    )
+    async def test_an_entity_missing_from_one_answer_stays_as_unknown(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        doubles: Doubles,
+        platform: str,
+        key: str,
     ) -> None:
-        stale = plant(hass, entry, "binary_sensor", "adblue_warning")
+        kept = plant(hass, entry, platform, key)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        assert not survives(hass, stale)
+        assert survives(hass, kept)
+        assert hass.states.get(kept).state == "unknown"
 
     async def test_a_sensor_the_car_does_send_survives(
         self, hass: HomeAssistant, entry: MockConfigEntry, loaded: Doubles
@@ -216,7 +241,7 @@ class TestEntitiesTheCarStoppedReporting:
             )
             .entity_id
         )
-        talkative = plant(hass, entry, "sensor", "adblue_range")
+        talkative = plant(hass, entry, "sensor", "from_an_old_version")
 
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -226,10 +251,9 @@ class TestEntitiesTheCarStoppedReporting:
 
 
 class TestTheEvJudgementIsNotEvidenceEnoughToDelete:
-    """Deleting on an observation is fine; deleting on a guess is not.
+    """Deleting on what the car says is fine; deleting on a guess is not.
 
-    Everything else the prune acts on is "the car did not send this key". The
-    EV entities are different: they are additionally gated on is_electrified,
+    The EV entities are gated on is_electrified,
     which reads fuelType where it can and otherwise looks for
     EV_STATE_OF_CHARGE. JLR currently walls the attributes endpoint behind
     Approov, so on a live account fuelType is usually absent and the fallback
@@ -289,9 +313,9 @@ class TestTheEvJudgementIsNotEvidenceEnoughToDelete:
         doubles: Doubles,
         no_fuel_type: None,
     ) -> None:
-        # Only the EV family is held back. AdBlue is judged purely on whether
-        # the key arrived, so an unknown fuel type changes nothing for it.
-        stale = plant(hass, entry, "sensor", "adblue_range")
+        # Only the EV family is held back: an unknown fuel type changes
+        # nothing for what no version makes any more.
+        stale = plant(hass, entry, "sensor", "from_an_old_version")
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         assert not survives(hass, stale)

@@ -146,14 +146,14 @@ backed by a key that never arrives would sit unavailable forever. See
 
 ## "An entity disappeared after an update"
 
-Entities are matched to the status keys a car actually reports, and that matching has tightened
-over several versions — a diesel-only AdBlue sensor on a petrol car, rear doors on a two-door.
-Anything an older version created that your car does not report is now removed rather than left
-behind permanently greyed out.
+An entity is removed when nothing can fill it any more, or when the car's own details rule it out:
+a diesel-only AdBlue sensor on a petrol car, rear doors on a two-door.
 
-Two things are never removed. A car that is silent — flat 12V, no signal — keeps every entity it
-has, because "not reporting anything" and "does not have it" are not the same thing; removal only
-happens for a car that has just sent a snapshot. And the EV entities are kept whenever the car has
+A reading that is only missing does not remove one. Before 3.0.2 it did: a restart while JLR left
+the battery charge out of their answer deleted the battery sensor. It now stays, with its name and
+settings, and shows *unknown* until the reading is back. One that your car never sends stays
+*unknown*, and can be disabled. A car that is silent, with a flat 12V or no signal, also keeps
+every entity it has. And the EV entities are kept whenever the car has
 not told us its fuel type. Deciding a car is not electric from the absence of a battery reading is
 a good enough reason not to create a sensor and nowhere near good enough to delete one, so an
 unwanted EV entity on a petrol car stays until the fuel type is known.

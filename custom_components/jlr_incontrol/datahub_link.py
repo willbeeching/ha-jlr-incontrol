@@ -91,7 +91,6 @@ from .vss import (
     to_attributes,
     to_position,
     to_status,
-    unsaid_keys,
     usable_battery,
 )
 
@@ -1647,11 +1646,6 @@ class DataHubLink:
         snapshot = _parse_time(body.get("timestamp"))
         signals = self.signals.setdefault(vin, {})
         flat = _flatten(body.get("Vehicle"), "Vehicle")
-        root = _BATTERY.rstrip(".") if battery else "Vehicle"
-        if not any(name.startswith(f"{root}.") for name in flat):
-            # Answered, with nothing in it: the same as a null for it all.
-            # See vss.unsaid_keys for what would otherwise be deleted.
-            signals.setdefault(root, {"value": None, "time": None})
         odometer = _finite(flat.get(_ODOMETER))
         if odometer is None:
             last = signals.get(_ODOMETER, {})
@@ -2289,20 +2283,6 @@ class DataHubLink:
             self._journey_ended(vin, when)
 
     # -- reporting --------------------------------------------------------
-
-    def unsaid_keys(self, vin: str, *, plugs_in: bool) -> set[str]:
-        """Status keys this car has signals for, with nothing in them now.
-
-        ``plugs_in`` is whether its fuel type says it has a charge port. The
-        EV endpoint refusing such a car says nothing of its battery: JLR
-        answered 404 to every car's journeys for weeks (#73), and the same
-        here would have deleted its battery entities at the next restart.
-        """
-        held = self.signals.get(vin, {})
-        raw = {name: entry["value"] for name, entry in held.items()}
-        if plugs_in and self.ev.get(vin, "").startswith("refused"):
-            raw.setdefault(_BATTERY.rstrip("."), None)
-        return unsaid_keys(raw, to_status(current_values(held), None))
 
     def _key_times(self, vin: str) -> dict[str, datetime]:
         """When the car sent the reading behind each status key, by its clock.

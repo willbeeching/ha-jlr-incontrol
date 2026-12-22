@@ -93,6 +93,7 @@ class FakeLink:
         self.started = False
         self.stopped = False
         self.ev_waiting: dict[str, str] = {}
+        self.ev: dict[str, str] = {}
         self.journeys: dict[str, dict[str, Any]] = {}
         self.recent_journeys: dict[str, list[dict[str, Any]]] = {}
         self.reports: dict[str, Any] = {}
@@ -122,9 +123,6 @@ class FakeLink:
     async def async_stop(self) -> None:
         self.connected = False
         self.stopped = True
-
-    def unsaid_keys(self, vin: str, *, plugs_in: bool) -> set[str]:
-        return set()
 
     def push(
         self,

@@ -16,8 +16,12 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import JlrCoordinator
+from .vss import BATTERY_KEYS, FILLABLE_KEYS
 
 _LOGGER = logging.getLogger(__name__)
+
+# In place of a reading that has not arrived, while entities are being built.
+NOT_SENT = "NOT_SENT"
 
 
 def async_add_vehicle_entities(
@@ -45,11 +49,12 @@ def async_add_vehicle_entities(
     done and left with no sensors at all.
 
     ``build`` takes the VIN and any status keys to assume on top of the car's
-    own. It is asked a second time with the keys the car has signals for but
-    sent as null, and of what that adds only the entities already registered
-    are kept. A hybrid restarted while its charge was null had its battery
-    sensor deleted, name and settings with it. A null alone never creates one:
-    unfitted hardware is null too.
+    own. It is asked a second time assuming every key the car could yet send,
+    and of what that adds only the entities already registered are kept, as
+    unknown. One answer without a reading is not the car lacking it: a hybrid
+    restarted while its charge was null, then one while it was left out, had
+    its battery sensor deleted, name and settings with it. Nothing is created
+    on that assumption.
     """
     built: set[str] = set()
     registry = er.async_get(coordinator.hass)
@@ -66,7 +71,7 @@ def async_add_vehicle_entities(
                 have = {entity.unique_id for entity in entities}
                 entities.extend(
                     entity
-                    for entity in build(vin, _unsaid(coordinator, vin))
+                    for entity in build(vin, _not_sent(coordinator, vin))
                     if entity.unique_id not in have
                     and entity.unique_id
                     and registry.async_get_entity_id(platform, DOMAIN, entity.unique_id)
@@ -87,14 +92,20 @@ def async_add_vehicle_entities(
     entry.async_on_unload(coordinator.async_add_listener(_add_missing))
 
 
-def _unsaid(coordinator: JlrCoordinator, vin: str) -> dict[str, str]:
-    """The keys the car reported as null, as if it had said UNKNOWN."""
+def _not_sent(coordinator: JlrCoordinator, vin: str) -> dict[str, str]:
+    """The status keys the car could yet send, each marked NOT_SENT.
+
+    A battery's only for a car that may have one: its fuel type says it plugs
+    in, or its EV endpoint answers. With neither, charging entities are what
+    an earlier version left on a car without a charge port.
+    """
     link = coordinator.datahub
-    if link is None:
-        return {}
     attributes = coordinator.data["vehicles"][vin].get("attributes", {})
-    keys = link.unsaid_keys(vin, plugs_in=_plugs_in(attributes))
-    return dict.fromkeys(keys, "UNKNOWN")
+    battery = _plugs_in(attributes) or (
+        link is not None and link.ev.get(vin) == "permitted"
+    )
+    keys = FILLABLE_KEYS if battery else FILLABLE_KEYS - BATTERY_KEYS
+    return dict.fromkeys(keys, NOT_SENT)
 
 
 @callback
@@ -117,19 +128,17 @@ def _prune(
 
     Only ever called for a vehicle that has just produced entities, so a car
     whose snapshot has not landed yet is left completely alone rather than
-    stripped back to nothing. That is the important precondition: the set kept
-    here is derived from the same snapshot that built the entities, so a
-    genuinely truncated status document would take the matching registry
-    entries — and their history — with it. VHS pushes are whole-vehicle
-    documents and the coordinator already replaces its cache wholesale on each
-    one, so a partial snapshot is not something these cars send; the removals
-    are logged at INFO so that assumption is visible if it ever breaks.
+    stripped back to nothing. Nor is a missing status key a reason to delete:
+    ``entities`` includes whatever is registered and could yet be sent. It
+    was one while the InControl socket sent whole-vehicle documents. The Data
+    Hub's answers can be partial, and one carrying only the VIN took a car's
+    fuel level with it. What is left to delete is what nothing sends any more,
+    and what the car's own details rule out: rear doors on a two-door,
+    charging on a car with no charge port.
 
     ``protected`` is the second precondition, and the one that matters for
-    electric cars. Deleting because a status key is absent is acting on an
-    observation. Deleting because this integration *judged* the car not to be
-    electrified is acting on an inference, and while the inference is only ever
-    reached through a key the car did send, it falls back to a heuristic
+    electric cars. Deleting because this integration *judged* the car not to be
+    electrified is acting on an inference, and it falls back to a heuristic
     whenever ``fuelType`` is missing — which is currently the normal case,
     because Approov walls the attributes endpoint. A platform names the ids it
     declined to build on that basis, and they are kept: an EV that dropped
@@ -185,10 +194,13 @@ def is_not_diesel(attributes: dict[str, Any], status: dict[str, Any]) -> bool:
     fuel = str(attributes.get("fuelType") or "").lower()
     if not fuel or "diesel" in fuel:
         return False
+    countdown = status.get("EXT_EXHAUST_FLUID_DISTANCE_TO_SERVICE_KM", "")
+    if countdown == NOT_SENT:
+        # What would overrule the fuel type has not arrived, so it is not yet
+        # enough to delete that Range Rover's AdBlue on.
+        return False
     try:
-        counting_down = float(
-            status.get("EXT_EXHAUST_FLUID_DISTANCE_TO_SERVICE_KM", "")
-        )
+        counting_down = float(countdown)
     except (TypeError, ValueError):
         counting_down = 0.0
     return counting_down <= 0
