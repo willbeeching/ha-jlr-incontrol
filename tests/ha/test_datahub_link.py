@@ -1520,6 +1520,80 @@ class TestStreamedRanges:
         # Known now, so the stream is live again, and in the right unit.
         assert stream("10:10", 380, 51) == ("611.6", "82")
 
+    async def _rest(
+        self,
+        link: DataHubLink,
+        hub: Doubles,
+        when: str,
+        total: int,
+        odometer: int | None,
+    ) -> None:
+        """A REST read later than what the sender above has streamed."""
+        vehicle = hub.datahub.status_result["Vehicle"]
+        vehicle["Powertrain"]["Range"] = total
+        vehicle.pop("TraveledDistance", None)
+        if odometer is not None:
+            vehicle["TraveledDistance"] = odometer * 1000
+        hub.datahub.status_result["timestamp"] = f"2026-12-07T{when}:00Z"
+        await link._async_read_status()
+
+    @pytest.mark.parametrize("odometer", [DRIVEN_NONE + 230, None])
+    async def test_a_full_tank_after_a_long_drive_is_not_a_unit(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        odometer: int | None,
+    ) -> None:
+        # 374 km left, then filled to 610: 374 miles is 602.
+        link, read = await self.held(hass, linked, hub, 600)
+        read(374)
+        await self._rest(link, hub, "09:00", 610, odometer)
+        assert not link._range_in_miles.get(KEPT)
+        # A month on by the sender's clock, 400 km is 400 km.
+        assert read(400, later=60 * 24 * 30) == "400"
+
+    async def test_an_odometer_from_before_the_figure_does_not_settle_it(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # REST leaves the odometer out, and the one held is from before the
+        # car can have driven.
+        link, read = await self.held(hass, linked, hub, 600)
+        link._range_anchors[KEPT][self.RANGE]["odometer"] = 12345000.0
+        assert read(374) == "600"
+        await self._rest(link, hub, "09:00", 600, None)
+        assert not link._range_in_miles.get(KEPT)
+
+    @pytest.mark.parametrize(("apart", "learnt"), [(0, True), (30, True), (300, False)])
+    async def test_a_read_of_the_same_moment_settles_the_unit_by_itself(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        apart: int,
+        learnt: bool,
+    ) -> None:
+        # Filled up while parked: nothing before it to compare with, so 373
+        # is taken on its label, until REST gives the same report as 600.
+        link, _ = await self.held(hass, linked, hub, 100)
+        at = datahub_link._parse_time("2026-12-07T09:00:00Z")
+        sent = str(int((at.timestamp() - apart) * 1000))
+        link._on_message(TOPIC, in_unit(self.RANGE, sent, 373, "km"))
+        assert link.signals[KEPT][self.RANGE]["value"] == 373
+        await self._rest(link, hub, "09:00", 600, None)
+        assert (self.RANGE in link._range_in_miles.get(KEPT, set())) is learnt
+
+    async def test_a_read_that_confirms_km_unlearns_miles(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374, self.DRIVEN_NONE) == "601.9"
+        # 500 fits neither, and waits; REST says it was km all along.
+        assert read(500) == "601.9"
+        await self._rest(link, hub, "09:00", 500, self.DRIVEN_NONE + 100)
+        assert not link._range_in_miles.get(KEPT)
+        assert read(450, later=60 * 24 * 30) == "450"
+
     async def test_a_read_that_agrees_in_km_teaches_nothing(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:

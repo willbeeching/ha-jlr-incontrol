@@ -315,7 +315,11 @@ the user-facing detail; what matters when changing the code:
   610 km, sent as 379, for a drop to 379 (#75). A figure that is the anchor in
   miles, with no current odometer to explain the fall, is therefore not taken,
   and the next REST read settles the unit (`_learn_range_unit`; diagnostics list
-  `ranges_in_miles` per car). A `km` reading
+  `ranges_in_miles` per car): miles if the figure is in miles what REST gave for
+  the same moment, or what REST gave both before and after it with an odometer
+  from since to show the fall was not driven; km, unlearning miles, if it is
+  REST's figure as it stands. A long drive and a full tank looks the same as
+  miles without that. A `km` reading
   taken on its label, or fitting either way, never moves the anchor. With no
   anchor the label is trusted. The anchor moves only for a range and odometer
   stamped the same time: a delayed range paired with a newer odometer hid the

@@ -178,6 +178,9 @@ _WITH_EV = {base: with_ev for with_ev, base in _WITHOUT_EV.items()}
 # A displayed charge and a true charge sent this close together belong to
 # each other; see vss.current_values.
 _CHARGE_TOGETHER = 60.0
+# A streamed range and a REST one stamped this close together are one report of
+# the car's: too little time to have driven, filled up or charged between.
+_RANGE_TOGETHER = 60.0
 
 
 def _category(topic: str) -> str:
@@ -878,9 +881,11 @@ class DataHubLink:
         # See _range_reading.
         self._range_anchors: dict[str, dict[str, dict[str, Any]]] = {}
         self._range_in_miles: dict[str, set[str]] = {}
-        # Each km-labelled range as last streamed, and when, for the next REST
-        # read to say which unit it was in.
-        self._range_sent: dict[str, dict[str, tuple[float, datetime]]] = {}
+        # Each km-labelled range as last streamed, when, and the anchor then,
+        # for the next REST read to say which unit it was in.
+        self._range_sent: dict[
+            str, dict[str, tuple[float, datetime, dict[str, Any] | None]]
+        ] = {}
         self._status_refused: set[str] = set()
         self._ev_due: dict[str, float] = {}
         # Consecutive transient failures per car, so a permanent one is said
@@ -1660,19 +1665,21 @@ class DataHubLink:
         snapshot = _parse_time(body.get("timestamp"))
         signals = self.signals.setdefault(vin, {})
         flat = _flatten(body.get("Vehicle"), "Vehicle")
-        odometer = _finite(flat.get(_ODOMETER))
+        odometer, odometer_at = _finite(flat.get(_ODOMETER)), snapshot
         if odometer is None:
             last = signals.get(_ODOMETER, {})
             since = last.get("time")
             if since and snapshot and since <= snapshot:
-                odometer = _finite(last.get("value"))
+                odometer, odometer_at = _finite(last.get("value")), since
         for name, value in flat.items():
             if name == "Vehicle.VehicleIdentification.VIN":
                 continue
             # REST's unit is right even where a newer streamed value is kept.
             number = _finite(value)
             if name in _REST_DISTANCE_METRES and number is not None:
-                self._learn_range_unit(vin, name, number, snapshot)
+                self._learn_range_unit(
+                    vin, name, number, snapshot, odometer, odometer_at
+                )
                 anchors = self._range_anchors.setdefault(vin, {})
                 since = anchors.get(name, {}).get("time")
                 if not (since and snapshot and since > snapshot):
@@ -2212,22 +2219,52 @@ class DataHubLink:
                 self._emit_position(vin)
 
     def _learn_range_unit(
-        self, vin: str, name: str, rest: float, snapshot: datetime | None
+        self,
+        vin: str,
+        name: str,
+        rest: float,
+        snapshot: datetime | None,
+        odometer: float | None,
+        odometer_at: datetime | None,
     ) -> None:
         """What a REST figure says of the unit the stream last sent this in.
 
-        REST's unit is right, so a streamed figure from before it that is the
-        same distance in miles was in miles, whatever its label. Were that a
-        coincidence, the next one to fit as km takes the name back out.
+        Miles, if in miles it is REST's figure for the same moment. From
+        another moment that is not enough: 374 km at the end of a long drive,
+        then a full tank, is 600, and that taught it miles and turned the next
+        400 km into 643.7. It then has to be what REST gave before it as well,
+        with an odometer from since to show the car did not drive the fall it
+        would be in km.
+
+        Km, if it is REST's figure as it stands, whatever was learned before.
         """
         sent = self._range_sent.get(vin, {}).get(name)
-        if sent is None or snapshot is None or sent[1] > snapshot:
+        if sent is None or snapshot is None:
             return
-        del self._range_sent[vin][name]
+        as_km, when, anchor = sent
+        since = (snapshot - when).total_seconds()
+        if since < -_RANGE_TOGETHER:
+            return
+        as_miles = as_km * _MILE_METRES / 1000
         slack = 3 + 0.03 * abs(rest)
-        if abs(sent[0] - rest) <= slack:
+        if abs(as_miles - rest) > slack:
+            if abs(as_km - rest) <= slack:
+                self._range_in_miles.get(vin, set()).discard(name)
             return
-        if abs(sent[0] * _MILE_METRES / 1000 - rest) <= slack:
+        if abs(as_km - rest) > slack and since <= _RANGE_TOGETHER:
+            self._range_in_miles.setdefault(vin, set()).add(name)
+            return
+        if (
+            anchor is None
+            or anchor["odometer"] is None
+            or odometer is None
+            or odometer_at is None
+            or odometer_at < when
+        ):
+            return
+        driven = max(odometer - anchor["odometer"], 0.0) / 1000
+        unit, _, _ = _range_reading(as_km, as_miles, anchor["value"], driven, False)
+        if unit == "miles":
             self._range_in_miles.setdefault(vin, set()).add(name)
 
     def _in_trusted_unit(
@@ -2262,7 +2299,7 @@ class DataHubLink:
             # and the next genuine 350 km was shown as 563.3.
             same_report = at == when
         if when is not None:
-            self._range_sent.setdefault(vin, {})[name] = (number, when)
+            self._range_sent.setdefault(vin, {})[name] = (number, when, anchor)
         as_miles = number * _MILE_METRES / 1000
         unit, km_fits, miles_fits = _range_reading(
             number,
