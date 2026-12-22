@@ -1408,6 +1408,26 @@ class TestStreamedRanges:
         # Had 374 become the figure to compare with, this would confirm it.
         assert read(374, self.DRIVEN_NONE) == "601.9"
 
+    async def test_a_delayed_range_is_not_anchored_to_a_newer_odometer(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # The odometer that ends a 230 km drive overtakes a range from its
+        # start. 350 miles is 563 km, a match for that 570 had the car stood
+        # still since, as the pair of them claimed.
+        link, _ = await self.held(hass, linked, hub, 600)
+        seen: list[dict[str, str]] = []
+        link._on_status = lambda _, status, _t: seen.append(status)
+
+        def send(name: str, when: int, value: int) -> None:
+            link._on_message(TOPIC, in_unit(name, str(when), value, "km"))
+
+        later = 1794830000000
+        driven = self.DRIVEN_NONE + 230
+        send(self.ODOMETER, later, driven)
+        send(self.RANGE, later - 60_000, 570)
+        send(self.RANGE, later, 350)
+        assert seen[-1]["DISTANCE_TO_EMPTY_TOTAL"] == "350"
+
     async def test_once_caught_in_miles_it_needs_no_odometer(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:

@@ -82,8 +82,8 @@ every traction battery signal under `ev`, and the integration subscribes only to
 `position`. The charge then comes from JLR's EV endpoint. Before 3.0.2 the link read that hourly
 once the stream looked healthy, so the charge could be an hour old while charging. It now keeps
 reading every 15 minutes for any car whose charge and charging state have not both arrived on the
-stream (diagnostics show `battery_streamed` per car). To read sooner, press **Refresh**, or press
-it from an automation; it is limited to once a minute.
+stream, with a value that says something (diagnostics show `battery_streamed` per car). To read
+sooner, press **Refresh**, or press it from an automation; it is limited to once a minute.
 
 ## "Total range jumps between two values"
 

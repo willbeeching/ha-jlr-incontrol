@@ -88,7 +88,8 @@ data.jlr.com.
   `/v1/categories`), and the integration subscribes only to `status` and `position`. A battery
   range alone, or an out-of-date charge, does not count, and if a later REST read finds a
   different charge or charging state than the stream delivered, reads go back to every 15
-  minutes until the stream delivers again. Diagnostics show `battery_streamed` per car. The
+  minutes until the stream delivers again. An empty or unknown charge or charging state does not
+  count either. Diagnostics show `battery_streamed` per car. The
   **Refresh** button reads status and location on demand, at most once a minute.
 - **Location**: read with each status read for every car JLR allow it for, so every 15 minutes
   until the stream proves itself and hourly after. A car JLR refuse (not declared at data.jlr.com)

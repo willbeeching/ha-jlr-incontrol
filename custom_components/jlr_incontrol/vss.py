@@ -344,6 +344,22 @@ def _charging_in_socket_terms(status: dict[str, str]) -> None:
             status["EV_CHARGING_METHOD"] = method
 
 
+def usable_battery(name: str, value: Any) -> bool:
+    """Whether a charge or charging reading says anything.
+
+    The charge, or Charging.Status or Charging.IsCharging. A null charge
+    counted as the battery streaming, and the reads that had the real figure
+    went hourly.
+    """
+    if ".StateOfCharge." in name:
+        number = _number(value)
+        return number is not None and 0 <= number <= 100
+    word = _text(value).upper()
+    if name.endswith(".IsCharging"):
+        return word in ("TRUE", "FALSE")
+    return word == "FAULT" or word in _METHOD_BY_CHARGING_STATUS
+
+
 def to_position(body: Mapping[str, Any]) -> dict[str, Any] | None:
     """The location endpoint's answer, shaped like the portal's position.
 

@@ -229,7 +229,11 @@ the user-facing detail; what matters when changing the code:
   charging signals (`_BATTERY_PAIRS`) have not each arrived on the stream as a
   reading newer than the one held, the status loop stays at the 15-minute rate
   however fresh the stream looks (`_battery_awaits_stream`, #74). A REST read
-  that brings a different, newer value takes that signal's credit back. Any
+  that brings a different, newer value takes that signal's credit back, and the
+  interval is worked out after each read so that the same pass acts on it.
+  Only a reading that says something counts (`vss.usable_battery`: a charge of
+  0 to 100, a charging flag or status), for credit and for which signal of a
+  pair is the one shown: a null charge once put polling on the hourly rate. Any
   `TractionBattery` signal once counted, and a lone range or a rejected stale
   charge put polling on the hourly rate for good.
 - The stream's messages are not the documented `{name, value, timestamp}`:
@@ -267,7 +271,10 @@ the user-facing detail; what matters when changing the code:
   downwards, and an odometer older than the range has its age added at 250 km/h,
   so one a second old is evidence and one from hours ago is not. A `km` reading
   taken on its label, or fitting either way, never moves the anchor. With no
-  anchor the label is trusted. Service distances go through the same path.
+  anchor the label is trusted. The anchor moves only for a range and odometer
+  stamped the same time: a delayed range paired with a newer odometer hid the
+  driving between them, and a genuine 350 km then read as 563.3. Service
+  distances go through the same path.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;
   `redact.py` covers them. Never put a real owner's readings in tests or

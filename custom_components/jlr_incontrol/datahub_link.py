@@ -87,6 +87,7 @@ from .vss import (
     to_attributes,
     to_position,
     to_status,
+    usable_battery,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -924,8 +925,16 @@ class DataHubLink:
         """Whether the stream has delivered what the battery entities show."""
         held = self.signals.get(vin, {})
         streamed = self._battery_streamed.get(vin, set())
+        # The one shown is the first that says anything: to_status skips a
+        # null, and the stand-in is shown in its place.
+        usable = {
+            name
+            for pair in _BATTERY_PAIRS
+            for name in pair
+            if name in held and usable_battery(name, held[name]["value"])
+        }
         return all(
-            next((name for name in pair if name in held), None) in streamed
+            next((name for name in pair if name in usable), None) in streamed
             for pair in _BATTERY_PAIRS
         )
 
@@ -939,19 +948,7 @@ class DataHubLink:
     async def _async_status_loop(self) -> None:
         """REST status on a timer, and location with it."""
         while not self.signed_out:
-            # The stream proving itself on doors and tyres says nothing about
-            # the battery: a Range Rover Sport PHEV streamed everything but
-            # TractionBattery, so its charge, read from the EV endpoint with
-            # each status read, was up to an hour old while charging (#74).
-            # Fifteen minutes is no more than the rate already used before
-            # the stream proves itself. The read covers every car on the
-            # link, so on a mixed account the others are read at that rate
-            # too.
-            wait = (
-                STATUS_INTERVAL
-                if self.stats["fresh"] and not self._battery_awaits_stream()
-                else STATUS_INTERVAL_UNPROVEN
-            )
+            retry_after = 0.0
             try:
                 await self._async_read_status()
                 await self._async_probe_location()
@@ -964,14 +961,30 @@ class DataHubLink:
                 self._went_down(
                     "reads", f"asked to slow down for {err.retry_after:.0f}s"
                 )
-                wait = max(err.retry_after, wait)
+                retry_after = err.retry_after
             except DataHubError as err:
                 self._went_down("reads", str(err))
             except Exception:  # noqa: BLE001 - a background loop must not die
                 _LOGGER.exception("unexpected failure reading Data Hub status")
             else:
                 self._came_back("reads")
-            await self._pause(wait)
+            # Worked out after the read: it is the read that finds the stream
+            # missed a change of charge, and decided before it, that waited
+            # out an hour first.
+            await self._pause(max(retry_after, self._status_interval()))
+
+    def _status_interval(self) -> float:
+        """How long until the next status read."""
+        # The stream proving itself on doors and tyres says nothing about the
+        # battery: a Range Rover Sport PHEV streamed everything but
+        # TractionBattery, so its charge, read from the EV endpoint with each
+        # status read, was up to an hour old while charging (#74). Fifteen
+        # minutes is no more than the rate already used before the stream
+        # proves itself. The read covers every car on the link, so on a mixed
+        # account the others are read at that rate too.
+        if self.stats["fresh"] and not self._battery_awaits_stream():
+            return STATUS_INTERVAL
+        return STATUS_INTERVAL_UNPROVEN
 
     async def _async_run(self) -> None:
         """The stream: connect, hold, reconnect politely."""
@@ -2001,7 +2014,15 @@ class DataHubLink:
             }
             # Only a reading taken, and newer than one held: not one dropped
             # above, and not a redelivery, which proves nothing.
-            if when and held and when > held:
+            if (
+                when
+                and held
+                and when > held
+                and (
+                    not any(name in pair for pair in _BATTERY_PAIRS)
+                    or usable_battery(name, value)
+                )
+            ):
                 self._battery_streamed.setdefault(vin, set()).add(name)
             if when and self._note_report(vin, when):
                 changed = True
@@ -2048,7 +2069,10 @@ class DataHubLink:
             driven = (
                 max(reading - anchor["odometer"], 0.0) + gap * _ODOMETER_SPEED
             ) / 1000
-            same_report = gap == 0
+            # Not "no gap": an odometer newer than the range also has none. A
+            # delayed range anchored beside one hid the driving between them,
+            # and the next genuine 350 km was shown as 563.3.
+            same_report = at == when
         as_miles = number * _MILE_METRES / 1000
         unit, km_fits, miles_fits = _range_reading(
             number,

@@ -436,6 +436,76 @@ class TestTheStatusTimer:
         self._fresh(link, self.CHARGE, 78, "2026-11-07T14:00Z")
         assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL
 
+    async def test_the_read_that_finds_a_missed_change_acts_on_it(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # Decided before the read, the change waited out an hour first.
+        link, pause = await self._plug_in(hass, entry, hub)
+        self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
+        self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL
+        battery = {"StateOfCharge": {"Current": 76}}
+        hub.datahub.ev_result = {
+            "timestamp": "2026-11-07T12:00:00Z",
+            "Vehicle": {"Powertrain": {"TractionBattery": battery}},
+        }
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+
+    @pytest.mark.parametrize("charge", [None, "NaN", 101, -1, True])
+    async def test_a_charge_that_says_nothing_does_not_prove_the_stream(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles, charge: Any
+    ) -> None:
+        link, pause = await self._plug_in(hass, entry, hub)
+        self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
+        self._fresh(link, self.CHARGE, charge, "2026-11-07T11:00Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+
+    async def test_a_null_after_good_readings_goes_back_to_fifteen_minutes(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, pause = await self._plug_in(hass, entry, hub)
+        self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
+        self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL
+        self._fresh(link, self.CHARGE, None, "2026-11-07T11:05Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("IsCharging", None),
+            ("IsCharging", "UNKNOWN"),
+            ("Status", None),
+            ("Status", ""),
+            ("Status", "UNKNOWN"),
+            ("Status", "No Message"),
+        ],
+    )
+    async def test_a_charging_state_that_says_nothing_does_not_prove_it(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        name: str,
+        value: str | None,
+    ) -> None:
+        link, pause = await self._plug_in(hass, entry, hub)
+        self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
+        signal = f"Vehicle.Powertrain.TractionBattery.Charging.{name}"
+        self._fresh(link, signal, value, "2026-11-07T11:00Z")
+        self._fresh(link, signal, value, "2026-11-07T11:05Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+
+    async def test_a_null_displayed_charge_leaves_the_true_one_shown(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, pause = await self._plug_in(hass, entry, hub)
+        shown = "Vehicle.Powertrain.TractionBattery.StateOfCharge.Displayed"
+        self._fresh(link, shown, None, "2026-11-07T11:00Z")
+        self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
+        self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL
+
     async def test_a_car_without_a_battery_goes_hourly_as_before(
         self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
     ) -> None:
