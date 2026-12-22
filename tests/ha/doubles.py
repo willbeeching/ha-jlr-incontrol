@@ -93,7 +93,6 @@ class FakeLink:
         self.started = False
         self.stopped = False
         self.ev_waiting: dict[str, str] = {}
-        self.ev: dict[str, str] = {}
         self.journeys: dict[str, dict[str, Any]] = {}
         self.recent_journeys: dict[str, list[dict[str, Any]]] = {}
         self.reports: dict[str, Any] = {}

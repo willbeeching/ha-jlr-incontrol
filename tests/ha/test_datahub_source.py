@@ -984,22 +984,88 @@ class TestARestartWhileTheCarSaysNothing:
             assert hass.states.get(fuel).state == "unknown"
         await hass.config_entries.async_unload(entry.entry_id)
 
+    @pytest.mark.parametrize(
+        "ev", [DataHubNotFound("GET ev answered 404"), DataHubForbidden("no ev")]
+    )
+    async def test_a_hybrid_called_petrol_keeps_its_battery_when_refused(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        ev: Exception,
+    ) -> None:
+        await self._start(hass, entry, hub, monkeypatch, EV_ANSWER, "petrol")
+        before = self._ids(hass)
+        assert all(before.values())
+        for _ in range(2):
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await self._start(hass, entry, hub, monkeypatch, ev, "petrol")
+            assert self._ids(hass) == before
+            assert hass.states.get(before["ev_battery"]).state == "unknown"
+        # And it reads again once the endpoint is back.
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await self._start(hass, entry, hub, monkeypatch, EV_ANSWER, "petrol")
+        assert float(hass.states.get(before["ev_battery"]).state) == 64
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    @pytest.mark.parametrize("countdown", ["UNKNOWN", None, 0, "left out"])
     async def test_a_diesel_called_petrol_keeps_its_adblue(
         self,
         hass: HomeAssistant,
         entry: MockConfigEntry,
         hub: Doubles,
         monkeypatch: pytest.MonkeyPatch,
+        countdown: Any,
     ) -> None:
-        # Its countdown is what overrules JLR's fuel type, and is what is
-        # missing.
+        # The countdown is what overruled JLR's fuel type when it was made.
+        def fluid(distance: Any) -> dict[str, Any]:
+            service = {} if distance == "left out" else {"DistanceToService": distance}
+            engine = {"Diesel": {"ExhaustFluid": {"Service": service}}}
+            return {"Powertrain": {"CombustionEngine": engine}, "TraveledDistance": 1}
+
         registry = er.async_get(hass)
-        kept = registry.async_get_or_create(
-            "sensor", DOMAIN, f"{KEPT}_adblue_range", config_entry=entry
-        ).entity_id
         refused = DataHubForbidden("no ev")
-        await self._start(hass, entry, hub, monkeypatch, refused, "petrol")
-        assert hass.states.get(kept).state == "unknown"
+        await self._start(
+            hass, entry, hub, monkeypatch, refused, "petrol", status=fluid(8400)
+        )
+        adblue = {
+            e.entity_id
+            for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if "adblue" in e.unique_id
+        }
+        assert adblue
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await self._start(
+            hass, entry, hub, monkeypatch, refused, "petrol", status=fluid(countdown)
+        )
+        for entity_id in adblue:
+            assert registry.async_get(entity_id)
+            assert hass.states.get(entity_id).state != "unavailable"
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_nothing_is_lost_whatever_the_details_turn_into(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        registry = er.async_get(hass)
+
+        def registered() -> set[str]:
+            entries = er.async_entries_for_config_entry(registry, entry.entry_id)
+            return {e.entity_id for e in entries}
+
+        await self._start(hass, entry, hub, monkeypatch, EV_ANSWER)
+        before = registered()
+        for fuel in ("petrol", "diesel", "electric", None):
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            refused = DataHubNotFound("GET ev answered 404")
+            await self._start(
+                hass, entry, hub, monkeypatch, refused, fuel, status=VIN_ONLY
+            )
+            assert registered() == before
         await hass.config_entries.async_unload(entry.entry_id)
 
     @pytest.mark.parametrize("fuel", ["diesel", None])
@@ -1014,23 +1080,6 @@ class TestARestartWhileTheCarSaysNothing:
         # Hardware a car does not have is null too.
         await self._start(hass, entry, hub, monkeypatch, battery(None), fuel)
         assert not any(self._ids(hass).values())
-        await hass.config_entries.async_unload(entry.entry_id)
-
-    async def test_a_refusal_still_clears_a_car_that_does_not_plug_in(
-        self,
-        hass: HomeAssistant,
-        entry: MockConfigEntry,
-        hub: Doubles,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        # Charging entities an earlier version gave a diesel.
-        registry = er.async_get(hass)
-        registry.async_get_or_create(
-            "sensor", DOMAIN, f"{KEPT}_ev_battery", config_entry=entry
-        )
-        refused = DataHubForbidden("no ev")
-        await self._start(hass, entry, hub, monkeypatch, refused, "diesel")
-        assert self._ids(hass)["ev_battery"] is None
         await hass.config_entries.async_unload(entry.entry_id)
 
 

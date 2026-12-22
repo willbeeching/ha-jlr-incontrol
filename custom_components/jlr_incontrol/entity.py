@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -16,12 +16,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import JlrCoordinator
-from .vss import BATTERY_KEYS, FILLABLE_KEYS
 
 _LOGGER = logging.getLogger(__name__)
-
-# In place of a reading that has not arrived, while entities are being built.
-NOT_SENT = "NOT_SENT"
 
 
 def async_add_vehicle_entities(
@@ -29,8 +25,9 @@ def async_add_vehicle_entities(
     platform: Platform,
     coordinator: JlrCoordinator,
     async_add_entities: Callable[[Sequence[Entity]], None],
-    build: Callable[[str, Mapping[str, str]], Sequence[Entity]],
-    protect: Callable[[str], set[str]] | None = None,
+    build: Callable[[str], Sequence[Entity]],
+    possible: Callable[[str], Sequence[Entity]] | None = None,
+    protected: Callable[[str], set[str]] | None = None,
 ) -> None:
     """Create entities per vehicle, now and whenever a new one turns up.
 
@@ -48,13 +45,13 @@ def async_add_vehicle_entities(
     and is simply reconsidered on the next update, rather than being marked
     done and left with no sensors at all.
 
-    ``build`` takes the VIN and any status keys to assume on top of the car's
-    own. It is asked a second time assuming every key the car could yet send,
-    and of what that adds only the entities already registered are kept, as
-    unknown. One answer without a reading is not the car lacking it: a hybrid
-    restarted while its charge was null, then one while it was left out, had
-    its battery sensor deleted, name and settings with it. Nothing is created
-    on that assumption.
+    ``build`` decides what a car is given, on what it reports and what JLR say
+    it is. ``possible`` is everything the platform can still make, whatever the
+    car, and what of that is already registered is kept: the registry is the
+    record of what the car was once seen to have. Judging it again on each
+    restart would delete sensors, names and settings with them, for a reading
+    null or left out of one answer, or for JLR's word on what the car burns,
+    which was wrong of a diesel Range Rover.
     """
     built: set[str] = set()
     registry = er.async_get(coordinator.hass)
@@ -65,13 +62,13 @@ def async_add_vehicle_entities(
         for vin in coordinator.data.get("vehicles", {}):
             if vin in built:
                 continue
-            entities = list(build(vin, {}))
+            entities = list(build(vin))
             if entities:
                 built.add(vin)
                 have = {entity.unique_id for entity in entities}
                 entities.extend(
                     entity
-                    for entity in build(vin, _not_sent(coordinator, vin))
+                    for entity in (possible(vin) if possible else ())
                     if entity.unique_id not in have
                     and entity.unique_id
                     and registry.async_get_entity_id(platform, DOMAIN, entity.unique_id)
@@ -82,7 +79,7 @@ def async_add_vehicle_entities(
                     platform,
                     vin,
                     entities,
-                    protect(vin) if protect else set(),
+                    protected(vin) if protected else set(),
                 )
                 fresh.extend(entities)
         if fresh:
@@ -90,22 +87,6 @@ def async_add_vehicle_entities(
 
     _add_missing()
     entry.async_on_unload(coordinator.async_add_listener(_add_missing))
-
-
-def _not_sent(coordinator: JlrCoordinator, vin: str) -> dict[str, str]:
-    """The status keys the car could yet send, each marked NOT_SENT.
-
-    A battery's only for a car that may have one: its fuel type says it plugs
-    in, or its EV endpoint answers. With neither, charging entities are what
-    an earlier version left on a car without a charge port.
-    """
-    link = coordinator.datahub
-    attributes = coordinator.data["vehicles"][vin].get("attributes", {})
-    battery = _plugs_in(attributes) or (
-        link is not None and link.ev.get(vin) == "permitted"
-    )
-    keys = FILLABLE_KEYS if battery else FILLABLE_KEYS - BATTERY_KEYS
-    return dict.fromkeys(keys, NOT_SENT)
 
 
 @callback
@@ -117,33 +98,20 @@ def _prune(
     entities: Sequence[Entity],
     protected: set[str],
 ) -> None:
-    """Delete registry entries this vehicle no longer has an entity for.
+    """Delete registry entries nothing can fill any more.
 
-    Most entities are gated on the status keys the car actually reports, and
-    that gating has tightened over several versions. Anything a previous
-    version created and this one does not is left in the registry, where it
-    shows up forever as a greyed-out `restored` entity that will never take a
-    value again — a diesel-only AdBlue pair on a petrol Defender, EV sensors on
-    an ICE car, rear doors on a two-door.
+    An entity a previous version created and this one cannot is left in the
+    registry, where it shows up forever as a greyed-out `restored` entity that
+    will never take a value again.
 
-    Only ever called for a vehicle that has just produced entities, so a car
-    whose snapshot has not landed yet is left completely alone rather than
-    stripped back to nothing. Nor is a missing status key a reason to delete:
-    ``entities`` includes whatever is registered and could yet be sent. It
-    was one while the InControl socket sent whole-vehicle documents. The Data
-    Hub's answers can be partial, and one carrying only the VIN took a car's
-    fuel level with it. What is left to delete is what nothing sends any more,
-    and what the car's own details rule out: rear doors on a two-door,
-    charging on a car with no charge port.
+    Only that. Until 3.0.2 this also deleted what the car's latest status left
+    out and what its details seemed to rule out, and neither can be relied on.
+    An entity a car does not need is untidy and can be disabled; one deleted in
+    error does not come back as it was.
 
-    ``protected`` is the second precondition, and the one that matters for
-    electric cars. Deleting because this integration *judged* the car not to be
-    electrified is acting on an inference, and it falls back to a heuristic
-    whenever ``fuelType`` is missing — which is currently the normal case,
-    because Approov walls the attributes endpoint. A platform names the ids it
-    declined to build on that basis, and they are kept: an EV that dropped
-    EV_STATE_OF_CHARGE from one snapshot would otherwise lose its charging
-    history permanently, and an unwanted entity on an ICE car is only untidy.
+    ``protected`` are ids made elsewhere, after this has run. And only ever
+    called for a vehicle that has just produced entities, so a car whose
+    snapshot has not landed yet is left completely alone.
     """
     keep = {entity.unique_id for entity in entities} | protected
     registry = er.async_get(coordinator.hass)
@@ -153,9 +121,7 @@ def _prune(
             continue
         if not registered.unique_id.startswith(prefix):
             continue
-        _LOGGER.info(
-            "Removing %s: this vehicle no longer reports it", registered.entity_id
-        )
+        _LOGGER.info("Removing %s: nothing provides it any more", registered.entity_id)
         registry.async_remove(registered.entity_id)
 
 
@@ -194,13 +160,10 @@ def is_not_diesel(attributes: dict[str, Any], status: dict[str, Any]) -> bool:
     fuel = str(attributes.get("fuelType") or "").lower()
     if not fuel or "diesel" in fuel:
         return False
-    countdown = status.get("EXT_EXHAUST_FLUID_DISTANCE_TO_SERVICE_KM", "")
-    if countdown == NOT_SENT:
-        # What would overrule the fuel type has not arrived, so it is not yet
-        # enough to delete that Range Rover's AdBlue on.
-        return False
     try:
-        counting_down = float(countdown)
+        counting_down = float(
+            status.get("EXT_EXHAUST_FLUID_DISTANCE_TO_SERVICE_KM", "")
+        )
     except (TypeError, ValueError):
         counting_down = 0.0
     return counting_down <= 0
@@ -226,13 +189,10 @@ def is_electrified(attributes: dict[str, Any], status: dict[str, Any]) -> bool:
     the one key verified absent on ICE and present on real EVs — use its
     presence as the fallback discriminator for unexpected fuelType strings.
     """
-    return _plugs_in(attributes) or "EV_STATE_OF_CHARGE" in status
-
-
-def _plugs_in(attributes: dict[str, Any]) -> bool:
-    """Whether the fuel type itself says the car has a charge port."""
     fuel = str(attributes.get("fuelType", "")).lower()
-    return "electric" in fuel or "hybrid" in fuel
+    if "electric" in fuel or "hybrid" in fuel:
+        return True
+    return "EV_STATE_OF_CHARGE" in status
 
 
 class JlrVehicleEntity(CoordinatorEntity[JlrCoordinator]):

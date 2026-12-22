@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -64,6 +64,7 @@ from .entity import (
     is_electrified,
     is_not_diesel,
 )
+from .vss import FILLABLE_KEYS
 
 
 def _to_float(value: Any) -> float | None:
@@ -1159,7 +1160,7 @@ async def async_setup_entry(
     distance_unit = _distance_unit_override(entry)
     pressure_unit = _pressure_unit_override(entry)
 
-    def build(vin: str, assumed: Mapping[str, str]) -> list[Any]:
+    def build(vin: str) -> list[Any]:
         vehicle = coordinator.data.get("vehicles", {}).get(vin, {})
         status = vehicle.get("status", {})
         attributes = vehicle.get("attributes", {})
@@ -1169,7 +1170,6 @@ async def async_setup_entry(
             # the car done; leaving it produces nothing and it is reconsidered
             # on the next update.
             return []
-        status = {**assumed, **status}
         entities: list[Any] = []
         entities.extend(
             JlrVehicleSensor(
@@ -1195,27 +1195,20 @@ async def async_setup_entry(
             entities.append(JlrChargeNowSettingSensor(coordinator, vin))
         return entities
 
-    def protect(vin: str) -> set[str]:
-        """Ids withheld from the prune because the EV judgement is a guess.
-
-        Every one of these is gated on is_electrified, which reads fuelType
-        when it has it and falls back to looking for EV_STATE_OF_CHARGE when
-        it does not. The fallback is sound for deciding whether to *create*
-        an entity and far too thin for deciding to delete one and its history.
-
-        The journey sensors are withheld too, for another reason: see
-        ``journeys``.
-        """
-        attributes = (
-            coordinator.data.get("vehicles", {}).get(vin, {}).get("attributes", {})
-        )
-        if attributes.get("fuelType"):
-            return journeys(vin)
-        keys = [d.key for d in EV_SENSORS if d.requires_ev]
-        keys += ["evcc_status", "charge_now_setting"]
-        # has_no_engine guesses the same way when fuelType is missing.
-        keys += [d.key for d in ALL_SENSORS if d.suppress_for_ev]
-        return {f"{vin}_{key}" for key in keys} | journeys(vin)
+    def possible(vin: str) -> list[Any]:
+        """Every sensor there can be, for those the car already has."""
+        return [
+            *(
+                JlrVehicleSensor(
+                    coordinator, vin, description, distance_unit, pressure_unit
+                )
+                for description in ALL_SENSORS
+                if description.status_key in FILLABLE_KEYS
+            ),
+            JlrColourSensor(coordinator, vin),
+            JlrEvccStatusSensor(coordinator, vin),
+            JlrChargeNowSettingSensor(coordinator, vin),
+        ]
 
     def journeys(vin: str) -> set[str]:
         """Journey sensors, which arrive after the rest: never pruned with it.
@@ -1230,7 +1223,13 @@ async def async_setup_entry(
         return {f"{vin}_{key}" for key in keys}
 
     async_add_vehicle_entities(
-        entry, Platform.SENSOR, coordinator, async_add_entities, build, protect
+        entry,
+        Platform.SENSOR,
+        coordinator,
+        async_add_entities,
+        build,
+        possible,
+        journeys,
     )
     _add_journey_sensors(hass, entry, coordinator, async_add_entities, distance_unit)
 

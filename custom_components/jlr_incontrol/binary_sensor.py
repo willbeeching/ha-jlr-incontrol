@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +29,7 @@ from .entity import (
     is_not_diesel,
 )
 from .redact import vehicle_label
+from .vss import FILLABLE_KEYS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -449,7 +450,7 @@ async def async_setup_entry(
     """
     coordinator = entry.runtime_data
 
-    def build(vin: str, assumed: Mapping[str, str]) -> list[BinarySensorEntity]:
+    def build(vin: str) -> list[BinarySensorEntity]:
         vehicle = coordinator.data.get("vehicles", {}).get(vin, {})
         status = vehicle.get("status", {})
         attributes = vehicle.get("attributes", {})
@@ -457,7 +458,6 @@ async def async_setup_entry(
             # Every one of these is gated on a status key, so without a
             # snapshot the answer is "none" rather than "this car has none".
             return []
-        status = {**assumed, **status}
         entities: list[BinarySensorEntity] = [
             JlrBinarySensor(coordinator, vin, description)
             for description in VEHICLE_BINARY_SENSORS
@@ -475,26 +475,16 @@ async def async_setup_entry(
             entities.append(JlrDataHubStreamSensor(coordinator, vin))
         return entities
 
-    def protect(vin: str) -> set[str]:
-        """Ids withheld from the prune because the EV judgement is a guess.
-
-        See the sensor platform: is_electrified falls back to a status key
-        whenever fuelType is missing, which is fine for deciding not to create
-        an entity and much too thin for deleting one that already exists.
-        """
-        attributes = (
-            coordinator.data.get("vehicles", {}).get(vin, {}).get("attributes", {})
-        )
-        if attributes.get("fuelType"):
-            return set()
-        return {
-            f"{vin}_{d.key}"
-            for d in VEHICLE_BINARY_SENSORS
-            if d.requires_ev or d.suppress_for_ev
-        }
+    def possible(vin: str) -> list[BinarySensorEntity]:
+        """Every binary sensor there can be, for those the car already has."""
+        return [
+            JlrBinarySensor(coordinator, vin, description)
+            for description in VEHICLE_BINARY_SENSORS
+            if description.status_key in FILLABLE_KEYS
+        ]
 
     async_add_vehicle_entities(
-        entry, Platform.BINARY_SENSOR, coordinator, async_add_entities, build, protect
+        entry, Platform.BINARY_SENSOR, coordinator, async_add_entities, build, possible
     )
 
 

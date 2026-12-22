@@ -6,11 +6,9 @@ deliberate: an entity backed by a key a car never sends would sit unavailable fo
 reads like a fault rather than an absence.
 
 Once a car has an entity, a reading going missing does not remove it. JLR's answers can leave
-things out, so from 3.0.2 the entity stays, with its name and settings, and shows *unknown* until
-the reading comes back. Entities are deleted only when nothing can fill them any more, or when the
-car's own details rule them out: rear doors on a two-door, AdBlue on a petrol car that reports no
-AdBlue left to count down, or charging on a car whose fuel type has no plug and whose battery data
-JLR do not answer for. The EV entities are also kept whenever the fuel type is not known.
+things out, and the details they give of a car can be wrong (they called one diesel petrol). So from
+3.0.2 the entity stays, with its name and settings, and shows *unknown* until the reading comes
+back. An entity is deleted only when nothing can fill it any more.
 
 ## Where the data comes from
 
@@ -208,7 +206,7 @@ read in Home Assistant's time zone, as the car keeps its owner's clock. A depart
 before 2015 reads unknown: JLR send a date in 2000 for no timer, which showed as "26 years ago".
 The fuel-fired heater is left off electric cars, which send its keys without having one. A car
 whose fuel type JLR do not give counts as electric when it reports a battery charge and no fuel
-level; an existing heater entity on such a car is kept rather than deleted on that judgement.
+level.
 
 The bonnet lock is off by default and not part of the security readings: it is a latch outside
 central locking, and reads locked with every door open. `DOOR_IS_BOOT_LOCKED` and the kilometre electric

@@ -71,8 +71,14 @@ class TestCommandsThatCanNoLongerRun:
         )
 
 
-class TestEntitiesForHardwareTheCarDoesNotHave:
-    async def test_rear_door_sensors_go_on_a_two_door(
+class TestEntitiesTheCarsDetailsRuleOut:
+    """Not made for the car, but not deleted from it either.
+
+    They were, and JLR's details can be wrong: they called a diesel petrol,
+    which is enough to cost it its AdBlue.
+    """
+
+    async def test_rear_door_sensors_stay_on_a_car_called_a_two_door(
         self,
         hass: HomeAssistant,
         entry: MockConfigEntry,
@@ -90,21 +96,27 @@ class TestEntitiesForHardwareTheCarDoesNotHave:
             }
 
         monkeypatch.setattr(FakeLink, "async_vehicle_details", attributes)
-        stale = plant(hass, entry, "binary_sensor", "door_rear_left")
+        kept = plant(hass, entry, "binary_sensor", "door_rear_left")
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        assert not survives(hass, stale)
+        assert hass.states.get(kept).state != "unavailable"
+        registry = er.async_get(hass)
+        for key in ("door_rear_right", "window_rear_left"):
+            uid = f"{KEPT}_{key}"
+            assert registry.async_get_entity_id("binary_sensor", DOMAIN, uid) is None
 
     @pytest.mark.parametrize("key", ["ev_charging", "ev_plugged_in"])
-    async def test_charging_sensors_go_on_a_car_with_no_plug(
+    async def test_charging_sensors_stay_on_a_car_said_to_have_no_plug(
         self, hass: HomeAssistant, entry: MockConfigEntry, doubles: Doubles, key: str
     ) -> None:
-        # ICE cars report EV_* keys with UNKNOWN sentinels, which is how these
-        # appeared in the first place.
-        stale = plant(hass, entry, "binary_sensor", key)
+        kept = plant(hass, entry, "binary_sensor", key)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        assert not survives(hass, stale)
+        assert hass.states.get(kept).state == "unknown"
+        other = {"ev_charging": "ev_plugged_in", "ev_plugged_in": "ev_charging"}[key]
+        registry = er.async_get(hass)
+        uid = f"{KEPT}_{other}"
+        assert registry.async_get_entity_id("binary_sensor", DOMAIN, uid) is None
 
 
 class TestEntitiesTheCarStoppedReporting:
@@ -296,15 +308,16 @@ class TestTheEvJudgementIsNotEvidenceEnoughToDelete:
         await hass.async_block_till_done()
         assert survives(hass, stale)
 
-    async def test_it_still_goes_once_the_car_says_what_it_burns(
+    async def test_it_stays_once_the_car_says_what_it_burns(
         self, hass: HomeAssistant, entry: MockConfigEntry, doubles: Doubles
     ) -> None:
-        # The default fake reports fuelType Diesel, so "not electrified" is an
-        # answer from the car rather than a guess, and deleting is honest.
-        stale = plant(hass, entry, "sensor", "ev_battery")
+        # The default fake reports fuelType Diesel. That was taken as the car's
+        # own word, but it is JLR's label, and labels have been wrong.
+        kept = plant(hass, entry, "sensor", "ev_battery")
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        assert not survives(hass, stale)
+        assert survives(hass, kept)
+        assert hass.states.get(kept).state == "unknown"
 
     async def test_the_protection_does_not_spare_everything_else(
         self,
@@ -313,8 +326,7 @@ class TestTheEvJudgementIsNotEvidenceEnoughToDelete:
         doubles: Doubles,
         no_fuel_type: None,
     ) -> None:
-        # Only the EV family is held back: an unknown fuel type changes
-        # nothing for what no version makes any more.
+        # An unknown fuel type changes nothing for what no version makes.
         stale = plant(hass, entry, "sensor", "from_an_old_version")
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

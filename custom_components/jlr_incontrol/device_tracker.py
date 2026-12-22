@@ -28,7 +28,7 @@ async def async_setup_entry(
         Platform.DEVICE_TRACKER,
         coordinator,
         async_add_entities,
-        lambda vin, _: [JlrDeviceTracker(coordinator, vin)],
+        lambda vin: [JlrDeviceTracker(coordinator, vin)],
     )
 
 

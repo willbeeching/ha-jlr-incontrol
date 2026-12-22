@@ -36,7 +36,7 @@ async def async_setup_entry(
         Platform.BUTTON,
         coordinator,
         async_add_entities,
-        lambda vin, _: [JlrRefreshButton(coordinator, vin)],
+        lambda vin: [JlrRefreshButton(coordinator, vin)],
     )
 
     # The tri-state charge override moved from a binary switch to a sensor

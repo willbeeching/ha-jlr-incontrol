@@ -254,14 +254,15 @@ the user-facing detail; what matters when changing the code:
   battery entities.
   `_battery_streams` judges `current_values`, so it cannot differ from what is
   shown.
-  A status key missing from an answer is never a reason to delete an entity:
-  one null charge, one left out and one status with only the VIN in it each
-  deleted sensors at a restart. Setup builds a second time assuming every key the
-  Data Hub can fill (`vss.FILLABLE_KEYS`, a battery's only for a car that plugs
-  in or whose EV endpoint answers) and keeps what of that is already
-  registered, as unknown; nothing is created on the assumption. `_prune` is
-  left with what nothing can fill any more and what the car's own details rule
-  out.
+  What a car reports and what JLR say it is decide only which entities it is
+  given, never which it loses. The entity registry is the record of what it was
+  once seen to have, and `_prune` deletes only what nothing can fill any more
+  (`vss.FILLABLE_KEYS`, each platform's `possible`). Judging a car again at each
+  restart deleted sensors, with their names and settings, in five ways found in
+  review of 3.0.2: a null charge, one left out, a status with only the VIN in it,
+  a hybrid labelled petrol while its EV endpoint answered 404, and a diesel
+  labelled petrol (JLR did call one that) while its AdBlue countdown read
+  UNKNOWN. Do not add a condition that deletes.
   While any permitted car's shown charge and
   charging signals (`_BATTERY_PAIRS`) have not each arrived on the stream as a
   reading newer than the one held, the status loop stays at the 15-minute rate

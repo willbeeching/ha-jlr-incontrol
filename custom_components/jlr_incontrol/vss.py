@@ -570,20 +570,9 @@ _ALSO_FILLS = {
 }
 
 
-def _fillable() -> tuple[frozenset[str], frozenset[str]]:
-    battery: set[str] = set()
-    other: set[str] = set()
-    for name, key in RENAMES.items():
-        name = f"Vehicle.{name}"
-        (battery if name.startswith(_BATTERY) else other).add(key)
-    for name, keys in _ALSO_FILLS.items():
-        (battery if name.startswith(_BATTERY) else other).update(keys)
-    return frozenset(battery | other), frozenset(battery - other)
-
-
-# Every status key the Data Hub can fill, and those only a battery fills. One
-# missing from an answer may be in the next; one not here never comes.
-FILLABLE_KEYS, BATTERY_KEYS = _fillable()
+# Every status key the Data Hub can fill. One missing from an answer may be in
+# the next; one not here never comes.
+FILLABLE_KEYS = frozenset(RENAMES.values()).union(*_ALSO_FILLS.values())
 
 
 def usable_battery(name: str, value: Any) -> bool:
