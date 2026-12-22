@@ -1469,6 +1469,51 @@ class TestStreamedRanges:
                 sent(link, when, value, unit)
             assert shown()[0] == "482.8", order
 
+    async def test_what_is_held_is_the_same_in_any_order(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        """Every kind of range there is, through the link that holds them."""
+
+        def give(link: DataHubLink, kind: str, when: str, value: int | None) -> None:
+            if kind == "rest":
+                total = {"Powertrain": {"Range": value}}
+                link._merge(
+                    KEPT, {"timestamp": f"2026-11-07T{when}Z", "Vehicle": total}
+                )
+                return
+            moment = datahub_link._parse_time(f"2026-11-07T{when}Z")
+            at = str(int(moment.timestamp() * 1000))
+            item = json.loads(in_unit(self.TOTAL, at, value, kind))
+            if kind == "none":
+                del item[0]["unit"]
+            link._on_message(TOPIC, json.dumps(item).encode())
+
+        last = [
+            # Set aside, being two for one time.
+            ("km", "10:30:00", 560),
+            ("none", "10:30:00", 570),
+        ]
+        for middle, expected in (
+            (("rest", "10:20:00", None), (None, 20)),
+            (("rest", "10:20:00", 500), (500, 20)),
+            (("miles", "10:20:00", 300), (482.8, 20)),
+            (("none", "10:20:00", 520), (520, 20)),
+        ):
+            # Both of these for the time before it, and REST's comes first.
+            older = [("rest", "10:10:00", 590), ("miles", "10:10:00", 300)]
+            for order in permutations([*older, middle, *last]):
+                link, _ = await self._link(hass, linked, hub)
+                self._stream(link, "09:00:00", 610)
+                for kind, when, value in order:
+                    give(link, kind, when, value)
+                held = link.signals[KEPT][self.TOTAL]
+                assert (held["value"], held["time"].minute) == expected, order
+            link, _ = await self._link(hass, linked, hub)
+            for order in permutations(older):
+                for kind, when, value in order:
+                    give(link, kind, when, value)
+                assert link.signals[KEPT][self.TOTAL]["value"] == 590
+
     async def test_a_range_in_a_unit_not_known_here_is_left_for_rest(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:

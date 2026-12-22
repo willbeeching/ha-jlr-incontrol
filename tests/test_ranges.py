@@ -11,8 +11,9 @@ import pytest
 from custom_components.jlr_incontrol.ranges import HELD_FOR, KM_PER_MILE, RangeLog
 
 START = datetime(2026, 11, 7, 9, tzinfo=UTC)
-# ("read" from REST or "sent" by the stream, minutes on, the figure)
-Event = tuple[str, float, float]
+# ("read" from REST, "sent" by the stream as km or "labelled" by it in a unit that
+# is right, minutes on, the figure)
+Event = tuple[str, float, float | None]
 
 
 def at(minutes: float) -> datetime:
@@ -22,8 +23,16 @@ def at(minutes: float) -> datetime:
 def log_of(*events: Event) -> RangeLog:
     log = RangeLog()
     for kind, minutes, figure in events:
-        (log.read if kind == "read" else log.streamed)(at(minutes), figure)
+        give(log, kind, at(minutes), figure)
     return log
+
+
+def give(log: RangeLog, kind: str, when: datetime, figure: float | None) -> None:
+    if kind == "read":
+        log.read(when, figure)
+        return
+    assert figure is not None
+    (log.streamed if kind == "sent" else log.labelled)(when, figure)
 
 
 def shown(log: RangeLog) -> float | None:
@@ -242,6 +251,39 @@ class TestWhatIsShown:
         log.streamed(at(35), 350)
         assert log.shown() == (560, at(40))
 
+    def test_a_null_read_since_is_not_passed_by_for_an_older_figure(self) -> None:
+        # The newest is set aside, two for one time, and 590 came back over
+        # REST's later answer of nothing.
+        events: list[Event] = [
+            *self.IN_KM,
+            ("sent", 30, 590),
+            ("read", 40, None),
+            ("sent", 50, 560),
+            ("sent", 50, 570),
+        ]
+        for order in permutations(events[2:]):
+            assert log_of(*events[:2], *order).shown() == (None, at(40)), order
+
+    def test_for_one_time_rest_comes_first_then_a_label_that_is_right(self) -> None:
+        # 500 gave way to 482.8, had the second come after it.
+        kinds: list[Event] = [
+            ("read", 30, 500),
+            ("labelled", 30, 482.8),
+            ("sent", 30, 470),
+        ]
+        for order in permutations(kinds):
+            assert log_of(*self.IN_KM, *order).shown() == (500, at(30)), order
+        for order in permutations(kinds[1:]):
+            assert log_of(*self.IN_KM, *order).shown() == (482.8, at(30)), order
+
+    def test_a_label_that_is_right_says_the_unit_too(self) -> None:
+        log = log_of(("labelled", 0, 482.8), ("sent", 0, 300))
+        assert log.in_miles is True
+        # REST's figure for the same report is the one to go by.
+        log.read(at(0), 483)
+        assert log.in_miles is True
+        assert log.shown() == (483, at(0))
+
     def test_with_nothing_read_nothing_is_shown(self) -> None:
         assert RangeLog().shown() is None
         assert log_of(("sent", 0, 379)).shown() is None
@@ -338,11 +380,15 @@ def test_any_figures_at_all_end_the_same_in_any_order() -> None:
     for _ in range(400):
         events: list[Event] = [
             (
-                rng.choice(["sent", "read"]),
-                rng.randrange(8) / 60,
+                rng.choice(["sent", "read", "labelled"]),
+                rng.randrange(6) / 60,
                 rng.choice([4, 6.4, 10, 100, 161, 259, 373, 600]),
             )
             for _ in range(5)
+        ]
+        events = [
+            (kind, when, None if kind == "read" and rng.random() < 0.3 else x)
+            for kind, when, x in events
         ]
         # Of two REST reads of one time the last is shown, so there the order
         # does matter; not to the unit.

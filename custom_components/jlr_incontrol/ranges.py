@@ -18,6 +18,7 @@ what came last, so the order things arrive in makes no difference.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 
 KM_PER_MILE = 1.609344
@@ -40,21 +41,32 @@ def _same(figure: float, km: float) -> bool:
     return abs(figure - km) <= 2.5 + 0.005 * abs(km)
 
 
-def _by_second(held: Figures) -> dict[datetime, set[float]]:
-    """The figures of each clock second."""
-    seconds = defaultdict(set)
+def _by_second(
+    held: Mapping[datetime, Iterable[float | None]],
+) -> defaultdict[datetime, set[float]]:
+    """The figures of each clock second, without the nulls."""
+    seconds: defaultdict[datetime, set[float]] = defaultdict(set)
     for when, figures in held.items():
-        seconds[when.replace(microsecond=0)].update(figures)
+        seconds[when.replace(microsecond=0)].update(x for x in figures if x is not None)
     return seconds
 
 
 class RangeLog:
-    """One car's one range, as the stream and REST have given it."""
+    """One car's one range, as the stream and REST have given it.
+
+    All of it, each kind apart: what is shown is chosen here and nowhere else.
+    A null and a labelled figure were once held outside, and when a streamed
+    one was then set aside, what came back was an older figure than the null.
+    """
 
     def __init__(self) -> None:
+        # REST's, in km, None where it gave a null.
+        self._read: dict[datetime, list[float | None]] = {}
+        # Streamed with a label that is right, in km.
+        self._labelled: Figures = {}
+        # Streamed as km, or with no label, which may be miles.
         self._sent: Figures = {}
-        self._read: Figures = {}
-        # Whether the stream sends miles, None until it is known.
+        # Whether those are miles, None until it is known.
         self.in_miles: bool | None = None
 
     @property
@@ -68,24 +80,32 @@ class RangeLog:
         if self.unsettled:
             return True
         now = self.shown()
-        return bool(self._sent) and (now is None or max(self._sent) > now[1])
+        streamed = max((*self._sent, *self._labelled), default=None)
+        return streamed is not None and (now is None or streamed > now[1])
 
     def streamed(self, when: datetime, figure: float) -> None:
-        """A streamed figure, labelled km."""
+        """A streamed figure whose unit is in doubt."""
         self._add(self._sent, when, figure)
 
-    def read(self, when: datetime, km: float) -> None:
-        """A REST figure, or one streamed in a unit that is right."""
+    def labelled(self, when: datetime, km: float) -> None:
+        """A figure streamed in a unit that is right, in km."""
+        self._add(self._labelled, when, km)
+
+    def read(self, when: datetime, km: float | None) -> None:
+        """A REST figure, whose unit is right, or its null."""
         self._add(self._read, when, km)
 
-    def _add(self, held: Figures, when: datetime, figure: float) -> None:
+    def _add[T: float | None](
+        self, held: dict[datetime, list[T]], when: datetime, figure: T
+    ) -> None:
         figures = held.setdefault(when, [])
         if figure in figures:
             figures.remove(figure)
         figures.append(figure)
-        since = max((*self._sent, *self._read)) - HELD_FOR
-        self._sent = {at: x for at, x in self._sent.items() if at >= since}
-        self._read = {at: x for at, x in self._read.items() if at >= since}
+        since = max((*self._sent, *self._labelled, *self._read)) - HELD_FOR
+        for kind in (self._sent, self._labelled, self._read):
+            for old in [at for at in kind if at < since]:
+                del kind[old]
         self.in_miles = self._unit()
 
     def _unit(self) -> bool | None:
@@ -99,11 +119,13 @@ class RangeLog:
         each time, so nothing outlasts the figures it came from.
         """
         sent, read = _by_second(self._sent), _by_second(self._read)
+        labelled = _by_second(self._labelled)
         unit = last = None
-        for second in sorted(sent.keys() & read.keys()):
-            if len(sent[second]) > 1 or len(read[second]) > 1:
+        for second in sorted(sent):
+            right = read[second] or labelled[second]
+            if len(sent[second]) != 1 or len(right) != 1:
                 continue
-            (figure,), (km,) = sent[second], read[second]
+            (figure,), (km,) = sent[second], right
             as_km, as_miles = _same(figure, km), _same(figure * KM_PER_MILE, km)
             # Both is too short to tell, and neither is not one reading at all.
             if as_km == as_miles:
@@ -113,29 +135,41 @@ class RangeLog:
             last = as_miles
         return unit if last is unit else None
 
-    def shown(self) -> tuple[float, datetime] | None:
+    def shown(self) -> tuple[float | None, datetime] | None:
         """The figure to show in km, and its time. None with nothing to show.
 
-        The newest streamed figure where the unit is known, else REST's. One
-        that would be REST's own figure in the other unit is passed over: the
-        same car's odometer has come in two units a day apart, and the next
-        report that both have will say. So are two streamed for one time, which
-        may be from two reports. Two that REST gave for one time are not alike:
-        it is read one answer after another, and the last is what it says now.
+        The newest that can be believed. For one time REST's comes first, a
+        null among them, then one labelled right, then one whose unit has been
+        learned. Two that REST gave for one time are two answers, one after the
+        other, and the last is what it says now. Two streamed for one time may
+        be from two reports, and are passed over.
         """
-        latest = max(self._read, default=None)
-        if self.in_miles is not None:
-            for when in sorted(self._sent, reverse=True):
-                if latest is not None and when <= latest:
-                    break
-                if len(self._sent[when]) > 1:
+        for when in sorted({*self._read, *self._labelled, *self._sent}, reverse=True):
+            if when in self._read:
+                return self._read[when][-1], when
+            for figures, learned in ((self._labelled, False), (self._sent, True)):
+                if len(figures.get(when, ())) != 1:
                     continue
-                (figure,) = self._sent[when]
-                miles = round(figure * KM_PER_MILE, 1)
-                km, other = (miles, figure) if self.in_miles else (figure, miles)
-                if latest is not None:
-                    read = self._read[latest][-1]
-                    if _near(other, read) and not _near(km, read):
-                        continue
-                return km, when
-        return None if latest is None else (self._read[latest][-1], latest)
+                (figure,) = figures[when]
+                km = self._learned(figure) if learned else figure
+                if km is not None:
+                    return km, when
+        return None
+
+    def _learned(self, figure: float) -> float | None:
+        """A figure of the doubtful kind in km, None if it is not to be shown.
+
+        Which is while the unit is not known, and where it would be the last
+        figure known right in the other unit: the same car's odometer has come
+        in two units a day apart, and the next report that both have will say.
+        """
+        if self.in_miles is None:
+            return None
+        miles = round(figure * KM_PER_MILE, 1)
+        km, other = (miles, figure) if self.in_miles else (figure, miles)
+        right = {when: x[-1] for when, x in self._labelled.items()}
+        right |= {when: x[-1] for when, x in self._read.items() if x[-1] is not None}
+        last = right[max(right)] if right else None
+        if last is not None and _near(other, last) and not _near(km, last):
+            return None
+        return km

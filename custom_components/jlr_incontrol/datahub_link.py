@@ -1614,6 +1614,11 @@ class DataHubLink:
         for name, value in flat.items():
             if name == "Vehicle.VehicleIdentification.VIN":
                 continue
+            if name in _REST_DISTANCE_METRES and snapshot:
+                # A null too: an older figure is not to come back over it.
+                self._range(vin, name).read(snapshot, _finite(value))
+                self._show_range(vin, name)
+                continue
             held = signals.get(name, {})
             seen = held.get("time")
             # A value stamped later than this answer is newer.
@@ -1628,11 +1633,6 @@ class DataHubLink:
             ):
                 self._battery_streamed.get(vin, set()).discard(name)
             signals[name] = {"value": value, "time": snapshot}
-        for name in _REST_DISTANCE_METRES:
-            number = _finite(flat.get(name))
-            if number is not None and snapshot:
-                self._range(vin, name).read(snapshot, number)
-                self._show_range(vin, name)
         self._note_charge_beside(vin)
         if snapshot:
             self._note_report(vin, snapshot)
@@ -2040,9 +2040,10 @@ class DataHubLink:
             if when is None:
                 self.stats["untimed"] += 1
                 self.stats["untimed_format"] = _time_format(item.get("timestamp"))
-            if name in _REST_DISTANCE_METRES and item.get("unit"):
+            if name in _REST_DISTANCE_METRES:
                 # Late or not: an older one still says which unit they are in.
-                self.stats["units"][name] = str(item["unit"])
+                if item.get("unit"):
+                    self.stats["units"][name] = str(item["unit"])
                 if when and self._streamed_range(vin, name, item, when):
                     if self._note_report(vin, when):
                         changed = True
@@ -2156,44 +2157,30 @@ class DataHubLink:
     def _streamed_range(
         self, vin: str, name: str, item: dict[str, Any], when: datetime
     ) -> bool:
-        """Take in a range with a unit. True if it is now the one shown.
+        """Take in a streamed range. True if its time is now the one shown.
 
-        A label of km may mean miles. Any other has not been wrong, and is as
-        good as a REST figure: held apart from the rest, one of 482.8 km gave
-        way to an older message's 300 for the same time.
+        A label of km may mean miles, and so may none. Any other has not been
+        wrong. What is not a number says nothing, and is left out.
         """
         unit, value = item.get("unit"), item.get("value")
-        if _labelled_km(unit):
-            if (number := _finite(value)) is None:
-                return False
-            self._range(vin, name).streamed(when, number)
-        else:
-            if (number := _finite(_in_rest_units(name, value, unit))) is None:
-                return False
-            self._range(vin, name).read(when, number)
+        doubtful = not unit or _labelled_km(unit)
+        number = _finite(value if doubtful else _in_rest_units(name, value, unit))
+        if number is None:
+            return False
+        log = self._range(vin, name)
+        (log.streamed if doubtful else log.labelled)(when, number)
         self._show_range(vin, name)
         shown: datetime | None = self.signals.get(vin, {}).get(name, {}).get("time")
         return shown == when
 
     def _show_range(self, vin: str, name: str) -> None:
-        """Hold the figure the log says to show, in place of what is held.
-
-        Never over what did not come from it and is as new: a REST null, or a
-        figure streamed without a unit.
-        """
-        shown = self._range(vin, name).shown()
-        signals = self.signals.setdefault(vin, {})
-        held = signals.get(name, {})
-        if shown is None:
+        """Hold the figure the log says to show."""
+        if (shown := self._range(vin, name).shown()) is None:
             return
         km, when = shown
-        since = held.get("time")
-        if since and since >= when and not held.get("judged"):
-            return
-        signals[name] = {
-            "value": int(km) if km.is_integer() else km,
+        self.signals.setdefault(vin, {})[name] = {
+            "value": int(km) if km is not None and km.is_integer() else km,
             "time": when,
-            "judged": True,
         }
 
     def _unread(self, category: str, shape: str) -> None:
