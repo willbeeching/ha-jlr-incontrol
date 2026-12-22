@@ -82,9 +82,8 @@ every traction battery signal under `ev`, and the integration subscribed only to
 `position`. The charge then came from JLR's EV endpoint, which before 3.0.2 was read hourly once
 the stream looked healthy, so the charge could be an hour old while charging.
 
-From 3.0.2 the integration also subscribes to `ev` for cars whose EV endpoint answers. Delivery
-on that topic has not yet been seen on a real car. Until a car's charge and charging state have
-both arrived on the stream, with a value that says something, it is read every 15 minutes.
+From 3.0.2 the integration also subscribes to `ev` for cars whose EV endpoint answers. Until a
+car's charge and charging state have both arrived on the stream, with a value that says something, it is read every 15 minutes.
 Diagnostics show `battery_streamed` per car, and `topics` shows whether `ev` is subscribed. If `battery_streamed` is still false after
 the car has been charging, check at [data.jlr.com](https://data.jlr.com) that the EV (traction
 battery) signals are selected for the stream: JLR's guide says the broker sends only the signals
@@ -97,8 +96,10 @@ That same car streamed its total range labelled km but in miles (374 beside a RE
 miles is 602 km), so the sensor flipped between the two with each read. From 3.0.2 a streamed
 range is read as miles when it agrees with the last REST figure that way and the odometer shows
 the car has not driven enough to explain the fall, or the car has been caught doing it before. A
-range that really does fall or jump, after driving or refuelling, is still believed. With no
-recent odometer to check against, the label is taken until the next REST read.
+range that really does fall or jump, after driving or refuelling, is still believed. 3.0.2 still
+showed the drop on a parked car, which sends its ranges without an odometer. From 3.0.3 a figure
+that could be the last one in miles waits for the next REST read, which settles the unit from then
+on. Diagnostics list the ranges found to be in miles under `ranges_in_miles`.
 
 ## "Distances are in miles, or a unit I changed goes back"
 

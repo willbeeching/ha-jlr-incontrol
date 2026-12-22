@@ -225,7 +225,8 @@ the user-facing detail; what matters when changing the code:
   The stream has one topic per data category, and JLR's catalog files every
   `TractionBattery` signal under `ev` (an owner read it from `/v1/categories`,
   #74). From 3.0.2 the link asks for `ev` too, for cars whose EV endpoint has
-  answered; delivery on it has not yet been seen on a real car. The layouts go
+  answered; a Range Rover Sport PHEV's `TractionBattery.Range` was the first
+  signal seen to arrive on it (22 December 2026). The layouts go
   status+position+ev, status+position, status+ev, status, then the wildcards:
   a refused filter drops the whole connection, and a refused `ev` must not cost
   position. The layout that works is kept by what it is without `ev`, so a car
@@ -309,7 +310,12 @@ the user-facing detail; what matters when changing the code:
   anchor minus the reading is over four times the distance driven. Caught, a
   reading that fits neither waits for REST. Distance driven only widens the fit
   downwards, and an odometer older than the range has its age added at 250 km/h,
-  so one a second old is evidence and one from hours ago is not. A `km` reading
+  so one a second old is evidence and one from hours ago is not. A parked car
+  streams its ranges with no odometer, though, so 3.0.2 took a parked PHEV's
+  610 km, sent as 379, for a drop to 379 (#75). A figure that is the anchor in
+  miles, with no current odometer to explain the fall, is therefore not taken,
+  and the next REST read settles the unit (`_learn_range_unit`; diagnostics list
+  `ranges_in_miles` per car). A `km` reading
   taken on its label, or fitting either way, never moves the anchor. With no
   anchor the label is trusted. The anchor moves only for a range and odometer
   stamped the same time: a delayed range paired with a newer odometer hid the

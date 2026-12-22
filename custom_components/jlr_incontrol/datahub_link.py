@@ -591,6 +591,8 @@ def _range_reading(
     anchor: float | None,
     driven: float | None,
     miles_before: bool,
+    *,
+    odometer_current: bool = False,
 ) -> tuple[str | None, bool, bool]:
     """Which unit a streamed range labelled km is in, and which ones fit.
 
@@ -608,6 +610,13 @@ def _range_reading(
     driving never raises a range, and allowing for it both ways read a
     genuine 400 as miles again once the car had driven 20 km. The unit is
     None when the reading should not be taken.
+
+    ``odometer_current`` is whether the odometer is as new as the range. A
+    parked car streams its ranges without one, and allowing for what it could
+    have driven since the last, hours ago, let any fall fit: 3.0.2 took a
+    parked car's 610 km, sent as 379, for a drop to 379 (#75). So a figure that
+    is the anchor in miles, with no current odometer to explain the fall, waits
+    for REST, which also settles the unit (_learn_range_unit).
     """
     if anchor is None:
         return "km", False, False
@@ -615,15 +624,17 @@ def _range_reading(
     lowest, highest = anchor - slack - 2 * (driven or 0.0), anchor + slack
     km_fits = lowest <= as_km <= highest
     miles_fits = lowest <= as_miles <= highest
-    if km_fits and not (miles_fits and miles_before):
+    if abs(as_km - anchor) <= slack and not (miles_fits and miles_before):
         unit: str | None = "km"
     elif miles_fits and (
         miles_before or (driven is not None and driven * 4 < anchor - as_km)
     ):
         unit = "miles"
-    elif miles_before:
-        # Caught in miles and fitting neither: wait for REST rather than
-        # guess, as the odometer does.
+    elif km_fits and odometer_current:
+        unit = "km"
+    elif miles_before or abs(as_miles - anchor) <= slack:
+        # Caught in miles and fitting neither, or not caught yet and suspect:
+        # wait for REST rather than guess, as the odometer does.
         unit = None
     else:
         unit = "km"
@@ -867,6 +878,9 @@ class DataHubLink:
         # See _range_reading.
         self._range_anchors: dict[str, dict[str, dict[str, Any]]] = {}
         self._range_in_miles: dict[str, set[str]] = {}
+        # Each km-labelled range as last streamed, and when, for the next REST
+        # read to say which unit it was in.
+        self._range_sent: dict[str, dict[str, tuple[float, datetime]]] = {}
         self._status_refused: set[str] = set()
         self._ev_due: dict[str, float] = {}
         # Consecutive transient failures per car, so a permanent one is said
@@ -1658,6 +1672,7 @@ class DataHubLink:
             # REST's unit is right even where a newer streamed value is kept.
             number = _finite(value)
             if name in _REST_DISTANCE_METRES and number is not None:
+                self._learn_range_unit(vin, name, number, snapshot)
                 anchors = self._range_anchors.setdefault(vin, {})
                 since = anchors.get(name, {}).get("time")
                 if not (since and snapshot and since > snapshot):
@@ -2196,6 +2211,25 @@ class DataHubLink:
             if moved:
                 self._emit_position(vin)
 
+    def _learn_range_unit(
+        self, vin: str, name: str, rest: float, snapshot: datetime | None
+    ) -> None:
+        """What a REST figure says of the unit the stream last sent this in.
+
+        REST's unit is right, so a streamed figure from before it that is the
+        same distance in miles was in miles, whatever its label. Were that a
+        coincidence, the next one to fit as km takes the name back out.
+        """
+        sent = self._range_sent.get(vin, {}).get(name)
+        if sent is None or snapshot is None or sent[1] > snapshot:
+            return
+        del self._range_sent[vin][name]
+        slack = 3 + 0.03 * abs(rest)
+        if abs(sent[0] - rest) <= slack:
+            return
+        if abs(sent[0] * _MILE_METRES / 1000 - rest) <= slack:
+            self._range_in_miles.setdefault(vin, set()).add(name)
+
     def _in_trusted_unit(
         self, vin: str, name: str, value: Any, when: datetime | None
     ) -> Any:
@@ -2227,6 +2261,8 @@ class DataHubLink:
             # delayed range anchored beside one hid the driving between them,
             # and the next genuine 350 km was shown as 563.3.
             same_report = at == when
+        if when is not None:
+            self._range_sent.setdefault(vin, {})[name] = (number, when)
         as_miles = number * _MILE_METRES / 1000
         unit, km_fits, miles_fits = _range_reading(
             number,
@@ -2234,6 +2270,7 @@ class DataHubLink:
             anchor["value"] if anchor else None,
             driven,
             name in self._range_in_miles.get(vin, set()),
+            odometer_current=driven is not None and bool(at and when and at >= when),
         )
         if unit is None:
             return _UNCONVERTIBLE
@@ -2331,6 +2368,7 @@ class DataHubLink:
                     "last_report": self.reports.get(vin),
                     "topics": self._categories(vin),
                     "battery_streamed": self._battery_streams(vin),
+                    "ranges_in_miles": sorted(self._range_in_miles.get(vin, set())),
                     # The latest fix's time on its own key: under the signal
                     # names it is redacted with the coordinates it belongs to.
                     "fix_time": self.signals.get(vin, {}).get(LATITUDE, {}).get("time"),

@@ -221,9 +221,8 @@ sends its charging status but nothing about the plug, as one I-Pace does, gets *
 paused, full or initialising is plugged in. A fault says neither, and they read unknown. See
 [DATA_HUB.md](DATA_HUB.md).
 
-The stream can also carry battery and charging readings (from 3.0.2, not yet seen on a real
-car), under other names. Where it and the EV endpoint disagree about charging or the plug, the
-newer one is shown: **Charging** and **Charging cable connected** take the newer answer, and
+The stream can also carry battery and charging readings (from 3.0.2), under other names. Where it
+and the EV endpoint disagree about charging or the plug, the newer one is shown: **Charging** and **Charging cable connected** take the newer answer, and
 **Charging status** and **Plugged in** are worked out from it. **Battery** keeps the displayed
 charge until a newer true charge has moved more than 2 points from the one that went with it, and
 a displayed charge that arrives late never replaces a newer true one. An empty or unknown reading

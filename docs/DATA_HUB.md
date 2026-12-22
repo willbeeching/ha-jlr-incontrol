@@ -88,8 +88,8 @@ data.jlr.com.
   fuel, so the hourly rate left its charge up to an hour old: the stream has one topic per data
   category, JLR's catalog files every `TractionBattery` signal under `ev` (as an owner read from
   `/v1/categories`), and the integration then subscribed only to `status` and `position`. From
-  3.0.2 it subscribes to `ev` as well, but delivery on that topic has not yet been seen on a real
-  car. A battery range alone, or an out-of-date charge, does not count, and if a later REST read finds a
+  3.0.2 it subscribes to `ev` as well, and a Range Rover Sport PHEV's battery range was the
+  first reading seen to arrive on it. A battery range alone, or an out-of-date charge, does not count, and if a later REST read finds a
   different charge or charging state than the stream delivered, reads go back to every 15
   minutes until the stream delivers again. An empty or unknown charge or charging state does not
   count either. Diagnostics show `battery_streamed` per car. The
@@ -111,8 +111,8 @@ data.jlr.com.
   keeps the connection, `ev` is just not listed as subscribed. Neither messages on `ev` nor reads of
   the EV endpoint count when judging whether the stream delivers the car's status. Diagnostics show
   the categories subscribed per car under `topics`, and `stream_categories` shows what the stream
-  token says it may carry, if it says anything. No message on `ev` has been seen on a real car
-  yet.
+  token says it may carry, if it says anything. The first battery reading
+  seen on `ev` came on 22 December 2026, from a Range Rover Sport PHEV.
 - **Which reading wins**: the EV endpoint and the stream name charging differently (a true charge
   and a charging flag against a displayed charge and a charging status). A charging or plug
   reading gives way when a newer one disagrees with it, and the flags show the newer answer. The
@@ -236,8 +236,10 @@ Also measured:
   also sent `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km: 374 miles is
   602 km, so a range labelled km arrived in miles. A streamed range is read as miles only if it
   agrees with the last trusted figure that way and either the car has been caught sending miles
-  before or the odometer shows it has not driven enough to explain the fall. With no recent odometer to
-  check against, or no earlier figure, the label is trusted.
+  before or the odometer shows it has not driven enough to explain the fall. A parked car
+  sends its ranges without an odometer: a figure that could be the last one in miles is then not
+  taken, and the next REST read settles which unit the stream uses. With no earlier figure the
+  label is trusted. Diagnostics list the ranges found to be in miles under `ranges_in_miles`.
 - The docs' Vehicle Data and Diagnostics pages list endpoints the published API spec does not:
   `/v1/vehicles/{vin}/alerts`, `/ev/hv-battery` and `/diagnostics`, and a `Capabilities` list on
   vehicle details that includes `live-data-streaming`. Neither car tested returned `Capabilities`,
