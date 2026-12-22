@@ -81,11 +81,15 @@ data.jlr.com.
   only repeats what REST already brought does not count. Fifteen minutes is the cadence the
   integration's housekeeping already keeps; it is there because the REST read is the only source
   of change until the stream is shown to work. Reads also stay at every 15 minutes while any
-  car's battery data comes from the EV endpoint and not the stream, as on a Range Rover Sport
-  PHEV in December 2026 (#74): its stream delivered doors, tyres and fuel but no
-  `TractionBattery` signal, so the hourly rate left the charge up to an hour old. Diagnostics
-  show `battery_streamed` per car. The **Refresh** button reads status and location on
-  demand, at most once a minute.
+  plug-in car's charge and charging state have not both arrived on the stream as readings newer
+  than the ones held. A Range Rover Sport PHEV in December 2026 (#74) streamed doors, tyres and
+  fuel, so the hourly rate left its charge up to an hour old: the stream has one topic per data
+  category, JLR's catalog files every `TractionBattery` signal under `ev` (as an owner read from
+  `/v1/categories`), and the integration subscribes only to `status` and `position`. A battery
+  range alone, or an out-of-date charge, does not count, and if a later REST read finds a
+  different charge or charging state than the stream delivered, reads go back to every 15
+  minutes until the stream delivers again. Diagnostics show `battery_streamed` per car. The
+  **Refresh** button reads status and location on demand, at most once a minute.
 - **Location**: read with each status read for every car JLR allow it for, so every 15 minutes
   until the stream proves itself and hourly after. A car JLR refuse (not declared at data.jlr.com)
   is asked once an hour instead, so a declaration made later is picked up within the hour without
@@ -119,7 +123,9 @@ data.jlr.com.
   info once, and once more when it recovers; in between it is only in the debug log. A car's
   journey sensors, once it has them, are kept through a restart: the **Last journey** ones show
   their last values, and **Recent journeys**, whose list holds coordinates that are kept off
-  disk, shows unknown until the next successful read.
+  disk, shows unknown until the next successful read. A restored last journey only gives way to
+  one that ended at the same time or later, and a successful answer with no journeys in it makes
+  **Recent journeys** read 0.
 
   Each journey JLR send includes where it started and ended. Those coordinates are visible in
   one place: the `journeys` attribute of the **Recent journeys** sensor, for the last 20 journeys,
@@ -210,8 +216,10 @@ Also measured:
   minutes until a streamed reading is newer than what REST has, and hourly after (still every 15
   minutes while a car's battery comes only from the EV endpoint). That Range Rover Sport PHEV
   also sent `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km: 374 miles is
-  602 km, so a range labelled km arrived in miles. A streamed range is read in whichever of km
-  or miles lands nearer the last figure held; with none held, the label is trusted.
+  602 km, so a range labelled km arrived in miles. A streamed range is read as miles only if it
+  agrees with the last trusted figure that way and either the car has been caught sending miles
+  before or the odometer shows it has not driven enough to explain the fall. With no recent odometer to
+  check against, or no earlier figure, the label is trusted.
 - The docs' Vehicle Data and Diagnostics pages list endpoints the published API spec does not:
   `/v1/vehicles/{vin}/alerts`, `/ev/hv-battery` and `/diagnostics`, and a `Capabilities` list on
   vehicle details that includes `live-data-streaming`. Neither car tested returned `Capabilities`,

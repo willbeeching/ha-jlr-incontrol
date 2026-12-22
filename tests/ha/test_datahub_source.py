@@ -332,26 +332,109 @@ class TestTheStatusTimer:
         (car,) = link.diagnostics()["vehicles"].values()
         assert car["battery_streamed"] is False
 
-    async def test_a_battery_that_streams_goes_back_to_hourly(
+    CHARGE = "Vehicle.Powertrain.TractionBattery.StateOfCharge.Current"
+    CHARGING = "Vehicle.Powertrain.TractionBattery.Charging.IsCharging"
+
+    async def _plug_in(
         self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
-    ) -> None:
+    ) -> tuple[DataHubLink, Steps]:
+        """A plug-in read once from REST, its stream proven on other signals."""
         link, pause = bare(hass, entry, 1)
         hub.datahub.ev_result = EV_ANSWER
         await status_loop(link)
         self._fresh(
             link, "Vehicle.Powertrain.FuelSystem.RelativeLevel", 41, "2026-11-07T10:00Z"
         )
-        self._fresh(
-            link,
-            "Vehicle.Powertrain.TractionBattery.StateOfCharge.Current",
-            70,
-            "2026-11-07T11:00Z",
-        )
+        return link, pause
+
+    async def _wait(self, link: DataHubLink, pause: Steps) -> float:
         pause.waits.clear()
         await status_loop(link)
-        assert pause.waits == [datahub_link.STATUS_INTERVAL]
+        return pause.waits[0]
+
+    async def test_a_battery_that_streams_goes_back_to_hourly(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # Only the stand-ins are held, as from the EV endpoint, and they do.
+        link, pause = await self._plug_in(hass, entry, hub)
+        self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
+        self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL
         (car,) = link.diagnostics()["vehicles"].values()
         assert car["battery_streamed"] is True
+
+    async def test_the_charge_alone_is_not_enough(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, pause = await self._plug_in(hass, entry, hub)
+        self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+
+    @pytest.mark.parametrize(
+        ("name", "value", "when"),
+        [
+            # A lone battery range once put the charge on the hourly rate.
+            ("Vehicle.Powertrain.TractionBattery.Range", 38, "2026-11-07T11:00Z"),
+            # As did a charge older than REST's, which was then rejected.
+            (CHARGE, 70, "2026-11-07T08:00Z"),
+            # A redelivery of what REST brought proves nothing.
+            (CHARGE, 64, "2026-11-07T09:00Z"),
+        ],
+    )
+    async def test_what_does_not_prove_the_stream(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        name: str,
+        value: int,
+        when: str,
+    ) -> None:
+        link, pause = await self._plug_in(hass, entry, hub)
+        self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
+        self._fresh(link, name, value, when)
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+
+    async def test_the_shown_signal_must_stream_once_the_car_sends_it(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # A charging status is what the entity shows, over the EV flag; held
+        # but never newer on the stream, the flag does not stand in for it.
+        link, pause = await self._plug_in(hass, entry, hub)
+        status = "Vehicle.Powertrain.TractionBattery.Charging.Status"
+        self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
+        self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
+        self._fresh(link, status, "CHARGING", "2026-11-07T11:00Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+        self._fresh(link, status, "CHARGING", "2026-11-07T11:05Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL
+
+    async def test_a_change_the_stream_missed_goes_back_to_fifteen_minutes(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, pause = await self._plug_in(hass, entry, hub)
+        self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
+        self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
+
+        def answer(when: str, charge: float) -> dict[str, Any]:
+            battery = {
+                "StateOfCharge": {"Current": charge},
+                "Charging": {"IsCharging": "true"},
+            }
+            return {
+                "timestamp": when,
+                "Vehicle": {"Powertrain": {"TractionBattery": battery}},
+            }
+
+        # The same readings spelled REST's way are no disagreement.
+        hub.datahub.ev_result = answer("2026-11-07T12:00:00Z", 70.0)
+        await link._async_read_status()
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL
+        hub.datahub.ev_result = answer("2026-11-07T13:00:00Z", 76)
+        await link._async_read_status()
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+        self._fresh(link, self.CHARGE, 78, "2026-11-07T14:00Z")
+        assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL
 
     async def test_a_car_without_a_battery_goes_hourly_as_before(
         self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles

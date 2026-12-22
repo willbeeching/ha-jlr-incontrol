@@ -17,6 +17,7 @@ from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
+    SensorExtraStoredData,
     SensorStateClass,
 )
 from homeassistant.const import (
@@ -37,6 +38,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import async_get as async_get_restore_state
 from homeassistant.util import dt as dt_util
 
 from . import JlrConfigEntry
@@ -1286,8 +1288,9 @@ def _add_journey_sensors(
                 fresh.append(
                     JlrJourneySensor(coordinator, vin, description, distance_unit)
                 )
-        for vin in list(link.recent_journeys):
-            if vin not in coordinator.data.get("vehicles", {}):
+        for vin, recent in list(link.recent_journeys.items()):
+            # An empty list adds no sensor to a car that never had a journey.
+            if not recent or vin not in coordinator.data.get("vehicles", {}):
                 continue
             if (vin, RECENT_JOURNEYS_KEY) not in added:
                 added.add((vin, RECENT_JOURNEYS_KEY))
@@ -1484,6 +1487,25 @@ class JlrDataHubReportSensor(JlrDataHubEntity, SensorEntity):
         return link.reports.get(self._vin) if link else None
 
 
+def _stored_state(hass: HomeAssistant, entity_id: str) -> Any:
+    """What core.restore_state holds for an entity, or None."""
+    data = async_get_restore_state(hass)
+    # Newer cores than the 2025.8 floor replaced the dict with a lookup.
+    if (lookup := getattr(data, "async_get_stored_state", None)) is not None:
+        return lookup(entity_id)
+    return getattr(data, "last_states", {}).get(entity_id)
+
+
+@dataclass
+class JlrJourneyStoredData(SensorExtraStoredData):
+    """The sensor's restored value, and when the journey it came from ended."""
+
+    journey_ended: str | None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**super().as_dict(), "journey_ended": self.journey_ended}
+
+
 class JlrJourneySensor(JlrDataHubEntity, RestoreSensor):
     """The car's last journey: distance, duration, average speed, or its end.
 
@@ -1492,7 +1514,8 @@ class JlrJourneySensor(JlrDataHubEntity, RestoreSensor):
 
     Restored, so that a restart while JLR refuse journeys (every car, from 16
     December 2026) keeps the last values rather than showing nothing. They
-    give way to the link's the moment it holds a journey for the car.
+    give way to a journey of the link's that ended no earlier: an answer whose
+    newest journey was older than the restored one once replaced it.
     """
 
     entity_description: JlrJourneyDescription
@@ -1509,6 +1532,7 @@ class JlrJourneySensor(JlrDataHubEntity, RestoreSensor):
         self._attr_unique_id = f"{vin}_{description.key}"
         self._restored_value: Any = None
         self._restored_started: str | None = None
+        self._restored_ended: datetime | None = None
         if distance_unit and description.device_class == SensorDeviceClass.DISTANCE:
             self._attr_suggested_unit_of_measurement = distance_unit
         if distance_unit and description.device_class == SensorDeviceClass.SPEED:
@@ -1522,11 +1546,60 @@ class JlrJourneySensor(JlrDataHubEntity, RestoreSensor):
             state := await self.async_get_last_state()
         ):
             self._restored_started = state.attributes.get("started")
+        self._restored_ended = await self._async_restored_ended()
+
+    async def _async_restored_ended(self) -> datetime | None:
+        """When the journey behind the restored value ended, if it is known."""
+        if (extra := await self.async_get_last_extra_data()) is None:
+            return None
+        stored = extra.as_dict()
+        ended: Any = None
+        if "journey_ended" in stored:
+            ended = stored["journey_ended"]
+        elif self.entity_description.field == "ended":
+            ended = self._restored_value
+        else:
+            # 3.0.1 stored no end with each value: the last journey's end
+            # sensor, restored beside this one, has it.
+            entity_id = er.async_get(self.hass).async_get_entity_id(
+                Platform.SENSOR, DOMAIN, f"{self._vin}_last_journey_end"
+            )
+            if entity_id and (last := _stored_state(self.hass, entity_id)):
+                ended = last.state.state
+        if isinstance(ended, str):
+            ended = dt_util.parse_datetime(ended)
+        if not isinstance(ended, datetime) or ended.tzinfo is None:
+            return None
+        return ended
 
     @property
     def _journey(self) -> dict[str, Any]:
+        """The link's journey if it is the one to show, else empty.
+
+        Empty means the restored values: one answer for the value, the
+        attributes and the stored end, so they are never of two journeys.
+        """
         link = self.coordinator.datahub
-        return link.journeys.get(self._vin, {}) if link else {}
+        journey = link.journeys.get(self._vin, {}) if link else {}
+        if journey and self._restored_ended and journey["ended"] < self._restored_ended:
+            return {}
+        return journey
+
+    @property
+    def journey_ended(self) -> datetime | None:
+        """When the journey being shown ended."""
+        if journey := self._journey:
+            return journey.get("ended")
+        return self._restored_ended
+
+    @property
+    def extra_restore_state_data(self) -> JlrJourneyStoredData:
+        ended = self.journey_ended
+        return JlrJourneyStoredData(
+            self.native_value,
+            self.native_unit_of_measurement,
+            ended.isoformat() if ended else None,
+        )
 
     @property
     def native_value(self) -> Any:
@@ -1577,7 +1650,11 @@ class JlrRecentJourneysSensor(JlrDataHubEntity, SensorEntity):
         # journey's start and end coordinates, which are deliberately kept
         # off disk (#63), and a restored entity writes its state to
         # core.restore_state. Unknown until the first read after a restart.
-        return len(self._recent) if self._recent else None
+        # An empty list is JLR having answered that there are none.
+        link = self.coordinator.datahub
+        if link is None or self._vin not in link.recent_journeys:
+            return None
+        return len(self._recent)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

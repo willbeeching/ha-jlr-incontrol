@@ -132,14 +132,16 @@ way: the read follows the position the stream sends at the end of a journey, fiv
 with a read every six hours as a fallback. The last-journey sensors are single readings and carry
 no places; where each journey started and ended is in **Recent journeys**. Once a car has them,
 they are kept through a restart even if JLR refuse journeys at that moment: the last-journey
-sensors show their last values, and **Recent journeys** shows unknown until the next read.
+sensors show their last values, and **Recent journeys** shows unknown until the next read. A
+restored last journey only gives way to one that ended at the same time or later, so an older
+answer from JLR does not roll the sensors back.
 **Energy used** and **fuel used** come from one optional field in JLR's spec, `energyUsed`, which is
 in kWh or litres depending on the car; each sensor appears only once a journey has carried it, and a
 journey without it reads unknown rather than zero. JLR's journeys carry no MPG, EV distance,
 regeneration or efficiency figures, so there are no sensors for those.
 
 **Recent journeys** is a trip history for dashboards: its state is how many journeys it holds, up
-to 20, and its `journeys` attribute lists them newest first. Each has JLR's `journey_id`, which
+to 20 (0 when JLR answer that there are none), and its `journeys` attribute lists them newest first. Each has JLR's `journey_id`, which
 stays the same as the rest is filled in and is the thing to match on when saving them, `started`
 and `ended`,
 `duration_min`, `distance_km`, `average_speed_kmh`, `energy_used_kwh` or `fuel_used_l` when JLR

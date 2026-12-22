@@ -21,6 +21,7 @@ from doubles import KEPT, SOLD, Doubles, FakeDataHub  # noqa: E402
 from homeassistant.components.sensor import SensorExtraStoredData  # noqa: E402
 from homeassistant.core import HomeAssistant, State  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
+from homeassistant.helpers import restore_state  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
     mock_restore_cache_with_extra_data,
@@ -350,6 +351,83 @@ class TestRecentJourneys:
         await hass.config_entries.async_unload(entry.entry_id)
 
 
+class TestNoJourneys:
+    """An answer of none is a count of 0, not an unknown one."""
+
+    EMPTY = {"items": [], "page": {"totalPages": 0}}
+
+    async def _restart_with(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+        answer: dict[str, Any],
+    ) -> None:
+        monkeypatch.setattr(FakeDataHub, "journeys", ANSWER)
+        await set_up(hass, entry)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        monkeypatch.setattr(FakeDataHub, "journeys", answer)
+        await set_up(hass, entry)
+
+    async def test_a_registered_sensor_reads_nought(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        await self._restart_with(hass, entry, monkeypatch, self.EMPTY)
+        state = hass.states.get(RECENT)
+        assert state.state == "0"
+        assert state.attributes["journeys"] == []
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    @pytest.mark.parametrize(
+        "answer", [{"page": {"totalPages": 1}}, {"items": [{"journeyId": "1"}]}]
+    )
+    async def test_an_answer_that_cannot_be_read_stays_unknown(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        answer: dict[str, Any],
+    ) -> None:
+        await self._restart_with(hass, entry, monkeypatch, answer)
+        assert hass.states.get(RECENT).state == "unknown"
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_an_empty_answer_clears_nothing_held(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(FakeDataHub, "journeys", ANSWER)
+        await set_up(hass, entry)
+        link = entry.runtime_data.datahub
+        link.client.journeys_result = self.EMPTY
+        await link._async_read_journeys({KEPT})
+        await hass.async_block_till_done()
+        assert hass.states.get(RECENT).state == "1"
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_a_car_that_never_had_one_gains_no_sensor(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(FakeDataHub, "journeys", self.EMPTY)
+        await set_up(hass, entry)
+        assert entry.runtime_data.datahub.recent_journeys == {KEPT: []}
+        assert hass.states.get(RECENT) is None
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_the_list_is_kept_out_of_the_recorder(
     hass: HomeAssistant,
     entry: MockConfigEntry,
@@ -368,11 +446,40 @@ async def test_the_list_is_kept_out_of_the_recorder(
     await hass.config_entries.async_unload(entry.entry_id)
 
 
-def _restored(entity_id: str, value: Any, **attributes: Any) -> tuple[Any, Any]:
-    """One entity's last state and extra data, as core.restore_state holds."""
+_AS_3_0_1 = object()
+
+
+def _restored(
+    entity_id: str, value: Any, journey_ended: Any = _AS_3_0_1, **attributes: Any
+) -> tuple[Any, Any]:
+    """One entity's last state and extra data, as core.restore_state holds.
+
+    Without ``journey_ended``, the data is shaped as 3.0.1 stored it.
+    """
+    extra = SensorExtraStoredData(value, None).as_dict()
+    if journey_ended is not _AS_3_0_1:
+        extra["journey_ended"] = journey_ended
     return (
         State(entity_id, "" if value is None else str(value), attributes),
-        SensorExtraStoredData(value, None).as_dict(),
+        extra,
+    )
+
+
+# A journey that ended after ANSWER's, as restored.
+LATER = "2026-12-10T09:30:00+00:00"
+
+
+def _all_restored(ended: str, **extra: Any) -> tuple[Any, ...]:
+    return (
+        _restored(SENSORS[0], 12.5, **extra),
+        _restored(SENSORS[1], 1200.0, **extra),
+        _restored(SENSORS[2], 37.5, **extra),
+        _restored(
+            SENSORS[3],
+            datetime.fromisoformat(ended),
+            started="2026-12-10T09:10:00+00:00",
+            **extra,
+        ),
     )
 
 
@@ -429,6 +536,85 @@ class TestRestart:
         assert recent.state == "unknown"
         assert recent.attributes["journeys"] == []
         await hass.config_entries.async_unload(entry.entry_id)
+
+    @pytest.mark.parametrize("shape", ["3.0.2", "3.0.1"])
+    async def test_an_older_answer_does_not_replace_a_newer_restored_journey(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        shape: str,
+    ) -> None:
+        # 3.0.1 stored no end with each value, so the others are protected
+        # through the end sensor's stored state.
+        await self._register_then_restart(hass, entry, monkeypatch)
+        extra = {"journey_ended": LATER} if shape == "3.0.2" else {}
+        mock_restore_cache_with_extra_data(hass, _all_restored(LATER, **extra))
+        monkeypatch.setattr(FakeDataHub, "journeys", ANSWER)
+        await set_up(hass, entry)
+        assert entry.runtime_data.datahub.journeys[KEPT]
+        distance, duration, speed, end = (hass.states.get(e) for e in SENSORS)
+        assert float(distance.state) == 12.5
+        assert float(duration.state) == 20
+        assert float(speed.state) == 37.5
+        assert end.state == LATER
+        assert end.attributes["started"] == "2026-12-10T09:10:00+00:00"
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    @pytest.mark.parametrize(
+        "ended",
+        [
+            "2026-11-08T17:00:00+00:00",
+            # The same journey, read again.
+            "2026-11-08T18:30:00+00:00",
+            "not a time",
+            None,
+        ],
+    )
+    async def test_an_answer_no_older_than_the_restored_one_replaces_it(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        ended: str | None,
+    ) -> None:
+        await self._register_then_restart(hass, entry, monkeypatch)
+        mock_restore_cache_with_extra_data(
+            hass, (_restored(SENSORS[0], 12.5, journey_ended=ended),)
+        )
+        monkeypatch.setattr(FakeDataHub, "journeys", ANSWER)
+        await set_up(hass, entry)
+        assert float(hass.states.get(SENSORS[0]).state) == pytest.approx(32.19)
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_the_end_is_stored_with_each_value_and_outlives_restarts(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(FakeDataHub, "journeys", ANSWER)
+        await set_up(hass, entry)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        stored = restore_state.async_get(hass).last_states
+        for entity_id in SENSORS:
+            data = stored[entity_id].extra_data.as_dict()
+            assert data["journey_ended"] == "2026-11-08T18:30:00+00:00"
+        older = {**ANSWER["items"][0], "endTime": "2026-11-07T08:00:00Z"}
+        older["distance"] = {"value": 5.0, "unit": "km"}
+        monkeypatch.setattr(FakeDataHub, "journeys", {**ANSWER, "items": [older]})
+        # Twice: what is stored while showing restored values must protect
+        # them again.
+        for _ in range(2):
+            await set_up(hass, entry)
+            distance = hass.states.get(SENSORS[0])
+            assert float(distance.state) == pytest.approx(32.19)
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
 
     async def test_a_later_read_replaces_the_restored_values(
         self,

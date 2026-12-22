@@ -213,16 +213,25 @@ the user-facing detail; what matters when changing the code:
   unchanged in their docs; a car's registered journey sensors are built at
   startup anyway, the last-journey ones restoring their values and Recent
   journeys unknown, and a refusal is logged at info once down and once back.
+  A restored last journey gives way only to one that ended at the same time or
+  later (an older answer once replaced it), and an empty answer reads as a
+  count of 0.
   The broker accepts the exact `/position` topic and delivers fixes on it,
   but only when a journey ends (about 34 seconds after), never during a drive,
   as JLR's own app hides position while driving. Status alone stays as the
   fallback layout for an account that refuses the topic.
   The stream delivers while a car is driven, about 16 seconds behind the car's
   own report time (measured on two cars, November 2026).
-  That car's stream never carries `TractionBattery`, so its charge comes only
-  from the EV endpoint, and while any permitted car's battery has not arrived on
-  the stream the status loop stays at the 15-minute rate however fresh the
-  stream looks (`_battery_awaits_stream`, #74).
+  The stream has one topic per data category, JLR's catalog files every
+  `TractionBattery` signal under `ev` (an owner read it from `/v1/categories`,
+  #74), and the link subscribes only to `status` and `position`, so a plug-in's
+  charge comes from the EV endpoint. While any permitted car's shown charge and
+  charging signals (`_BATTERY_PAIRS`) have not each arrived on the stream as a
+  reading newer than the one held, the status loop stays at the 15-minute rate
+  however fresh the stream looks (`_battery_awaits_stream`, #74). A REST read
+  that brings a different, newer value takes that signal's credit back. Any
+  `TractionBattery` signal once counted, and a lone range or a rejected stale
+  charge put polling on the hourly rate for good.
 - The stream's messages are not the documented `{name, value, timestamp}`:
   the broker sends lists of `{dataType, description, signalName,
   signalTimestamp, signalValue, unit, vssIdentifier}`, numbers as text, and
@@ -247,12 +256,19 @@ the user-facing detail; what matters when changing the code:
   arithmetic: they raised in rounding and closed the stream session. Ranges
   are not trustworthy either: a Range Rover Sport PHEV
   streamed `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km
-  (374 miles is 602 km, #74). `_in_rest_units` takes the held figure and, for a
-  `km` label, uses whichever of km or miles lands nearer it; looser than the
-  odometer's rule on purpose, since a range can legitimately jump after
-  refuelling. With nothing held the label is trusted. Service distances go
-  through the same path. Diagnostics list each
-  signal's unit under `stats.units`.
+  (374 miles is 602 km, #74). Taking whichever of km or miles landed nearer the
+  held figure then turned a genuine 400, from 600, into 643.7, so miles now
+  takes evidence (`_range_reading`). Each distance keeps an anchor, the last
+  figure whose unit is trusted (REST's, or a streamed one that fitted with the
+  odometer to vouch for it), and a `km` reading is miles only if it fits the
+  anchor as miles and either the signal has been caught in miles before or the
+  anchor minus the reading is over four times the distance driven. Caught, a
+  reading that fits neither waits for REST. Distance driven only widens the fit
+  downwards, and an odometer older than the range has its age added at 250 km/h,
+  so one a second old is evidence and one from hours ago is not. A `km` reading
+  taken on its label, or fitting either way, never moves the anchor. With no
+  anchor the label is trusted. Service distances go through the same path.
+  Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;
   `redact.py` covers them. Never put a real owner's readings in tests or
   comments — use made-up values of the same shape.

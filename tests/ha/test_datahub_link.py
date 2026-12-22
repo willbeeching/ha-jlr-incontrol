@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -1325,23 +1326,131 @@ class TestStreamedRanges:
     """
 
     RANGE = "Vehicle.Powertrain.Range"
+    ODOMETER = "Vehicle.TraveledDistance"
+    # What REST holds in the fake, in km.
+    DRIVEN_NONE = 12345
 
     async def test_miles_labelled_km_are_read_as_miles(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
-        assert await self.read_with(hass, linked, hub, 600, 374) == "601.9"
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374, self.DRIVEN_NONE) == "601.9"
+
+    async def test_the_odometer_counts_wherever_it_sits_in_the_message(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374, self.DRIVEN_NONE, odometer_first=True) == "601.9"
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374, self.DRIVEN_NONE, odometer_first=False) == "601.9"
 
     async def test_a_range_near_the_held_one_keeps_its_label(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
-        assert await self.read_with(hass, linked, hub, 600, 595) == "595"
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(595) == "595"
+
+    @pytest.mark.parametrize("odometer", [None, DRIVEN_NONE])
+    async def test_a_range_that_fell_a_long_way_is_believed(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        odometer: int | None,
+    ) -> None:
+        # Nearest-wins read this genuine 400 as miles, and showed 643.7.
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(400, odometer) == "400"
+
+    async def test_a_fall_after_a_short_drive_is_not_a_rise_in_miles(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # 643.7 is above the 600 held, and driving never raises a range.
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(400, self.DRIVEN_NONE + 20) == "400"
+
+    @pytest.mark.parametrize(
+        ("earlier", "shown"), [(1, "601.9"), (300, "601.9"), (7200, "374")]
+    )
+    async def test_an_odometer_from_before_the_range_counts_for_its_age(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        earlier: int,
+        shown: str,
+    ) -> None:
+        # Seconds before: the car cannot have driven the fall since. Two hours
+        # before, it can.
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374, self.DRIVEN_NONE, odometer_age=earlier) == shown
+
+    async def test_a_figure_that_fits_either_way_is_not_compared_with(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # After 150 km, 280 is a fall from 600 or 450 km in miles. Taken on
+        # its label, it must not then vouch for the next.
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(280, self.DRIVEN_NONE + 150) == "280"
+        assert link._range_anchors[KEPT][self.RANGE]["value"] == 600
+
+    async def test_a_range_driven_down_is_believed(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(373, self.DRIVEN_NONE + 230) == "373"
+
+    async def test_without_an_odometer_the_label_is_trusted_and_proves_nothing(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374) == "374"
+        # Had 374 become the figure to compare with, this would confirm it.
+        assert read(374, self.DRIVEN_NONE) == "601.9"
+
+    async def test_once_caught_in_miles_it_needs_no_odometer(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374, self.DRIVEN_NONE) == "601.9"
+        assert read(370) == "595.5"
+
+    async def test_once_caught_a_reading_fitting_neither_is_not_taken(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374, self.DRIVEN_NONE) == "601.9"
+        assert read(200) == "601.9"
+        assert link.stats["unconverted"] == 1
+
+    async def test_once_caught_a_real_km_figure_is_still_km(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(374, self.DRIVEN_NONE) == "601.9"
+        assert read(598) == "598"
+        # And having sent km, it has to be caught again.
+        assert read(374, later=600) == "374"
 
     async def test_a_refuelled_range_is_believed(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
-        # 600 km from 100 is a tank filled, not 600 miles mislabelled: it is
-        # nearer as labelled than as 966 km.
-        assert await self.read_with(hass, linked, hub, 100, 600) == "600"
+        link, read = await self.held(hass, linked, hub, 100)
+        assert read(600, self.DRIVEN_NONE) == "600"
+
+    async def test_a_rest_read_behind_the_stream_still_gives_the_unit(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # The streamed value is newer and stays, but REST's figure is in the
+        # right unit and is what the next one is checked against.
+        link, read = await self.held(hass, linked, hub, 600)
+        assert read(300) == "300"
+        hub.datahub.status_result["Vehicle"]["Powertrain"]["Range"] = 590
+        hub.datahub.status_result["timestamp"] = "2026-11-07T10:00:00Z"
+        del hub.datahub.status_result["Vehicle"]["TraveledDistance"]
+        await link._async_read_status()
+        assert link.signals[KEPT][self.RANGE]["value"] == 300
+        assert read(368, self.DRIVEN_NONE) == "592.2"
 
     async def test_with_nothing_held_the_label_is_trusted(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
@@ -1350,21 +1459,40 @@ class TestStreamedRanges:
         link._on_message(TOPIC, in_unit(self.RANGE, "1794830000000", 374, "km"))
         assert link.signals[KEPT][self.RANGE]["value"] == 374
 
-    async def read_with(
+    async def held(
         self,
         hass: HomeAssistant,
         linked: MockConfigEntry,
         hub: Doubles,
         held: int,
-        streamed: int,
-    ) -> str | None:
+    ) -> tuple[DataHubLink, Callable[..., str | None]]:
+        """A link with REST's range read, and a sender of streamed reports."""
         link = DataHubLink(hass, linked)
         hub.datahub.status_result["Vehicle"]["Powertrain"]["Range"] = held
+        hub.datahub.status_result["Vehicle"]["TraveledDistance"] = 12345000
+        hub.datahub.status_result["timestamp"] = "2026-11-07T09:00:00Z"
         seen: list[dict[str, str]] = []
         link._on_status = lambda _, status, _t: seen.append(status)
         await link._async_read_status()
-        link._on_message(TOPIC, in_unit(self.RANGE, "1794830000000", streamed, "km"))
-        return seen[-1].get("DISTANCE_TO_EMPTY_TOTAL")
+        when = [1794830000000]
+
+        def read(
+            streamed: int,
+            odometer: int | None = None,
+            odometer_first: bool = False,
+            odometer_age: int = 0,
+            later: int = 1,
+        ) -> str | None:
+            when[0] += later * 60_000
+            items = [json.loads(in_unit(self.RANGE, str(when[0]), streamed, "km"))[0]]
+            if odometer is not None:
+                at = str(when[0] - odometer_age * 1000)
+                moved = json.loads(in_unit(self.ODOMETER, at, odometer, "km"))[0]
+                items.insert(0 if odometer_first else 1, moved)
+            link._on_message(TOPIC, json.dumps(items).encode())
+            return seen[-1].get("DISTANCE_TO_EMPTY_TOTAL")
+
+        return link, read
 
 
 class TestWhatTheStreamProves:
