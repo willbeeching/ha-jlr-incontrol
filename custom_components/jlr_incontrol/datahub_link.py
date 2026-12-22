@@ -546,12 +546,13 @@ def _place_odometer(
     return metres, scale, gap > 0
 
 
-def _in_rest_units(name: str, value: Any, unit: Any) -> Any:
+def _in_rest_units(name: str, value: Any, unit: Any, held: Any = None) -> Any:
     """A streamed distance in the unit REST uses for it.
 
     No unit, or REST's own, passes unchanged. A unit not known here is
     _UNCONVERTIBLE: a number in an unknown unit is a wrong reading, and the
-    next REST read brings the right one.
+    next REST read brings the right one. `held` is the figure already held,
+    in REST's unit; see below for what it is for.
     """
     rest = _REST_DISTANCE_METRES.get(name)
     if rest is None or not unit or isinstance(value, bool):
@@ -562,6 +563,20 @@ def _in_rest_units(name: str, value: Any, unit: Any) -> Any:
     number = _finite(value)
     if sent is None or number is None:
         return _UNCONVERTIBLE
+    anchor = _finite(held)
+    if sent == 1000.0 and anchor is not None:
+        # A Range Rover Sport PHEV streamed Range as 374 labelled km beside a
+        # REST 600 km, and 374 miles is 602 km: the label lies for ranges as
+        # it does for the odometer (#74), and the sensor jumped between the
+        # two with every read. Looser than the odometer's rule on purpose: a
+        # range can legitimately jump, after refuelling say, so this only
+        # picks the nearer of the two readings and bounds nothing.
+        as_miles = number * _MILE_METRES / rest
+        if math.isfinite(as_miles):
+            as_miles = round(as_miles, 1)
+            as_labelled = round(number * sent / rest, 1)
+            if abs(as_miles - anchor) < abs(as_labelled - anchor):
+                return as_miles
     if sent == rest:
         return value
     # Checked again once scaled: 1e308 miles is finite, and infinite as km,
@@ -740,6 +755,11 @@ class DataHubLink:
         self.location: dict[str, str] = {}
         self._location_due: dict[str, float] = {}
         self.ev: dict[str, str] = {}
+        # Cars whose stream has delivered any TractionBattery signal. A car
+        # whose battery only comes from the EV endpoint is read at the
+        # unproven rate however well the stream does on its other signals
+        # (#74). The link never drops a car's state, so nothing forgets these.
+        self._battery_streamed: set[str] = set()
         self._status_refused: set[str] = set()
         self._ev_due: dict[str, float] = {}
         # Consecutive transient failures per car, so a permanent one is said
@@ -840,10 +860,29 @@ class DataHubLink:
 
     # -- the loop ---------------------------------------------------------
 
+    def _battery_awaits_stream(self) -> bool:
+        """Whether a car's battery is read from the EV endpoint alone."""
+        return any(
+            self.ev.get(vin) == "permitted" and vin not in self._battery_streamed
+            for vin in self.vehicles
+        )
+
     async def _async_status_loop(self) -> None:
         """REST status on a timer, and location with it."""
         while not self.signed_out:
-            wait = STATUS_INTERVAL if self.stats["fresh"] else STATUS_INTERVAL_UNPROVEN
+            # The stream proving itself on doors and tyres says nothing about
+            # the battery: a Range Rover Sport PHEV streamed everything but
+            # TractionBattery, so its charge, read from the EV endpoint with
+            # each status read, was up to an hour old while charging (#74).
+            # Fifteen minutes is no more than the rate already used before
+            # the stream proves itself. The read covers every car on the
+            # link, so on a mixed account the others are read at that rate
+            # too.
+            wait = (
+                STATUS_INTERVAL
+                if self.stats["fresh"] and not self._battery_awaits_stream()
+                else STATUS_INTERVAL_UNPROVEN
+            )
             try:
                 await self._async_read_status()
                 await self._async_probe_location()
@@ -1786,6 +1825,12 @@ class DataHubLink:
             # newer, and Central locking read locked on a disarmed car.
             if not name.startswith("Vehicle."):
                 name = f"Vehicle.{name}"
+            if name.startswith("Vehicle.Powertrain.TractionBattery.") and (
+                vin in self.vehicles
+            ):
+                # Whatever becomes of the value: the point is whether the
+                # stream carries battery data for this car at all.
+                self._battery_streamed.add(vin)
             placed = True
             if when is None:
                 self.stats["untimed"] += 1
@@ -1832,7 +1877,12 @@ class DataHubLink:
                         slack = max(scale, last.get("slack", 1.0))
                     odometer_set = {"since": when, "slack": slack}
             else:
-                value = _in_rest_units(name, value, unit)
+                value = _in_rest_units(
+                    name,
+                    value,
+                    unit,
+                    self.signals.get(vin, {}).get(name, {}).get("value"),
+                )
             if value is _UNCONVERTIBLE:
                 self.stats["unconverted"] += 1
                 _LOGGER.debug(
@@ -1927,6 +1977,7 @@ class DataHubLink:
             "vehicles": {
                 vehicle_label(vin): {
                     "last_report": self.reports.get(vin),
+                    "battery_streamed": vin in self._battery_streamed,
                     # The latest fix's time on its own key: under the signal
                     # names it is redacted with the coordinates it belongs to.
                     "fix_time": self.signals.get(vin, {}).get(LATITUDE, {}).get("time"),

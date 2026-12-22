@@ -80,7 +80,11 @@ data.jlr.com.
   has delivered a reading newer than the car's last report, and hourly after that. A message that
   only repeats what REST already brought does not count. Fifteen minutes is the cadence the
   integration's housekeeping already keeps; it is there because the REST read is the only source
-  of change until the stream is shown to work. The **Refresh** button reads status and location on
+  of change until the stream is shown to work. Reads also stay at every 15 minutes while any
+  car's battery data comes from the EV endpoint and not the stream, as on a Range Rover Sport
+  PHEV in December 2026 (#74): its stream delivered doors, tyres and fuel but no
+  `TractionBattery` signal, so the hourly rate left the charge up to an hour old. Diagnostics
+  show `battery_streamed` per car. The **Refresh** button reads status and location on
   demand, at most once a minute.
 - **Location**: read with each status read for every car JLR allow it for, so every 15 minutes
   until the stream proves itself and hourly after. A car JLR refuse (not declared at data.jlr.com)
@@ -203,7 +207,11 @@ Also measured:
   drive, and its parked position arrived 34 seconds after the journey ended. That was the only
   fix of the drive: the stream sends position at the end of a journey, not during it. On two cars the
   stream's message came about 16 seconds after the car's own report time. Status is read every 15
-  minutes until a streamed reading is newer than what REST has, and hourly after.
+  minutes until a streamed reading is newer than what REST has, and hourly after (still every 15
+  minutes while a car's battery comes only from the EV endpoint). That Range Rover Sport PHEV
+  also sent `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km: 374 miles is
+  602 km, so a range labelled km arrived in miles. A streamed range is read in whichever of km
+  or miles lands nearer the last figure held; with none held, the label is trusted.
 - The docs' Vehicle Data and Diagnostics pages list endpoints the published API spec does not:
   `/v1/vehicles/{vin}/alerts`, `/ev/hv-battery` and `/diagnostics`, and a `Capabilities` list on
   vehicle details that includes `live-data-streaming`. Neither car tested returned `Capabilities`,

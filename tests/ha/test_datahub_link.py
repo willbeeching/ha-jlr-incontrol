@@ -1317,6 +1317,56 @@ class TestStreamedDistances:
         assert seen[-1]["FUEL_LEVEL_PERC"] == "55"
 
 
+class TestStreamedRanges:
+    """A range's label is no truer than the odometer's (#74).
+
+    A Range Rover Sport PHEV streamed its total range as 374 labelled km
+    beside a REST 600; 374 miles is 602 km. Figures here are made up.
+    """
+
+    RANGE = "Vehicle.Powertrain.Range"
+
+    async def test_miles_labelled_km_are_read_as_miles(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        assert await self.read_with(hass, linked, hub, 600, 374) == "601.9"
+
+    async def test_a_range_near_the_held_one_keeps_its_label(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        assert await self.read_with(hass, linked, hub, 600, 595) == "595"
+
+    async def test_a_refuelled_range_is_believed(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # 600 km from 100 is a tank filled, not 600 miles mislabelled: it is
+        # nearer as labelled than as 966 km.
+        assert await self.read_with(hass, linked, hub, 100, 600) == "600"
+
+    async def test_with_nothing_held_the_label_is_trusted(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link = DataHubLink(hass, linked)
+        link._on_message(TOPIC, in_unit(self.RANGE, "1794830000000", 374, "km"))
+        assert link.signals[KEPT][self.RANGE]["value"] == 374
+
+    async def read_with(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        held: int,
+        streamed: int,
+    ) -> str | None:
+        link = DataHubLink(hass, linked)
+        hub.datahub.status_result["Vehicle"]["Powertrain"]["Range"] = held
+        seen: list[dict[str, str]] = []
+        link._on_status = lambda _, status, _t: seen.append(status)
+        await link._async_read_status()
+        link._on_message(TOPIC, in_unit(self.RANGE, "1794830000000", streamed, "km"))
+        return seen[-1].get("DISTANCE_TO_EMPTY_TOTAL")
+
+
 class TestWhatTheStreamProves:
     """The first drive on the stream brought thirteen messages and not one
     reading newer than REST had, and the link went hourly on the count."""

@@ -219,6 +219,10 @@ the user-facing detail; what matters when changing the code:
   fallback layout for an account that refuses the topic.
   The stream delivers while a car is driven, about 16 seconds behind the car's
   own report time (measured on two cars, November 2026).
+  That car's stream never carries `TractionBattery`, so its charge comes only
+  from the EV endpoint, and while any permitted car's battery has not arrived on
+  the stream the status loop stays at the 15-minute rate however fresh the
+  stream looks (`_battery_awaits_stream`, #74).
 - The stream's messages are not the documented `{name, value, timestamp}`:
   the broker sends lists of `{dataType, description, signalName,
   signalTimestamp, signalValue, unit, vssIdentifier}`, numbers as text, and
@@ -238,9 +242,16 @@ the user-facing detail; what matters when changing the code:
   none passed. A whole km or mile that confirms the held figure restarts the
   clock and widens the slack to its unit, since the car may be up to that
   much past it; one to the metre, or one that moves the odometer, resets the
-  slack to its own unit. Nothing held or nothing fitting waits for REST. Non-finite numbers ("NaN", "1e400") are dropped before any
-  arithmetic: they raised in rounding and closed the stream session. Other distances (ranges, service) are labelled `km` truthfully and
-  `_in_rest_units` converts them by the label. Diagnostics list each
+  slack to its own unit. Nothing held or nothing fitting waits for REST.
+  Non-finite numbers ("NaN", "1e400") are dropped before any
+  arithmetic: they raised in rounding and closed the stream session. Ranges
+  are not trustworthy either: a Range Rover Sport PHEV
+  streamed `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km
+  (374 miles is 602 km, #74). `_in_rest_units` takes the held figure and, for a
+  `km` label, uses whichever of km or miles lands nearer it; looser than the
+  odometer's rule on purpose, since a range can legitimately jump after
+  refuelling. With nothing held the label is trusted. Service distances go
+  through the same path. Diagnostics list each
   signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;
   `redact.py` covers them. Never put a real owner's readings in tests or

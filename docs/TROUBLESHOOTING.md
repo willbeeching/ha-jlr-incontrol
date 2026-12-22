@@ -74,6 +74,22 @@ With [debug logging](#turning-on-debug-logging) on, each sensor logs one line sa
 moment it turns Unknown — for example `vehicle_1a2b3c door_front_left_lock reads unknown: 'X' is
 not a value it understands`. That line is what to paste into an issue.
 
+## "Battery level on a plug-in only updates every hour"
+
+Some plug-ins (a Range Rover Sport PHEV was the first) stream doors, tyres and fuel but never
+the traction battery, which comes only from JLR's EV endpoint. Before 3.0.2 the link read that
+hourly once the stream looked healthy, so the charge could be an hour old while charging. It now
+keeps reading every 15 minutes for any car whose battery has not arrived on the stream (diagnostics
+show `battery_streamed` per car). To read sooner, press **Refresh**, or press it from an
+automation; it is limited to once a minute.
+
+## "Total range jumps between two values"
+
+That same car streamed its total range labelled km but in miles (374 beside a REST 600 km; 374
+miles is 602 km), so the sensor flipped between the two with each read. From 3.0.2 a streamed
+range is taken in whichever of km or miles lands nearer the last figure held, so the two agree.
+A range that really does jump, after refuelling, is still believed.
+
 ## "Distances are in miles, or a unit I changed goes back"
 
 Before 1.8.0 every distance sensor was created in miles whatever your unit system, and a unit

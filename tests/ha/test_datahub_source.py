@@ -307,6 +307,67 @@ class TestTheStatusTimer:
         await status_loop(link)
         assert pause.waits[0] == datahub_link.STATUS_INTERVAL
 
+    def _fresh(self, link: DataHubLink, name: str, value: Any, when: str) -> None:
+        link._on_message(
+            f"account/acct-1/vehicles/{KEPT}/status",
+            json.dumps({"name": name, "value": value, "timestamp": when}).encode(),
+        )
+
+    async def test_a_battery_read_only_from_ev_stays_at_fifteen_minutes(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # #74: a plug-in whose stream carried everything but the battery was
+        # read hourly once the stream proved itself, and its charge went stale.
+        link, pause = bare(hass, entry, 1)
+        hub.datahub.ev_result = EV_ANSWER
+        await status_loop(link)  # learns the car's EV answer and report time
+        self._fresh(
+            link, "Vehicle.Powertrain.FuelSystem.RelativeLevel", 41, "2026-11-07T10:00Z"
+        )
+        assert link.stats["fresh"]
+        pause.waits.clear()
+        await status_loop(link)
+        assert link.ev[KEPT] == "permitted"
+        assert pause.waits == [datahub_link.STATUS_INTERVAL_UNPROVEN]
+        (car,) = link.diagnostics()["vehicles"].values()
+        assert car["battery_streamed"] is False
+
+    async def test_a_battery_that_streams_goes_back_to_hourly(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link, pause = bare(hass, entry, 1)
+        hub.datahub.ev_result = EV_ANSWER
+        await status_loop(link)
+        self._fresh(
+            link, "Vehicle.Powertrain.FuelSystem.RelativeLevel", 41, "2026-11-07T10:00Z"
+        )
+        self._fresh(
+            link,
+            "Vehicle.Powertrain.TractionBattery.StateOfCharge.Current",
+            70,
+            "2026-11-07T11:00Z",
+        )
+        pause.waits.clear()
+        await status_loop(link)
+        assert pause.waits == [datahub_link.STATUS_INTERVAL]
+        (car,) = link.diagnostics()["vehicles"].values()
+        assert car["battery_streamed"] is True
+
+    async def test_a_car_without_a_battery_goes_hourly_as_before(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # The fake refuses the EV endpoint by default, as JLR do for a car
+        # without a charge port.
+        link, pause = bare(hass, entry, 1)
+        await status_loop(link)
+        self._fresh(
+            link, "Vehicle.Powertrain.FuelSystem.RelativeLevel", 41, "2026-11-07T10:00Z"
+        )
+        pause.waits.clear()
+        await status_loop(link)
+        assert link.ev[KEPT].startswith("refused")
+        assert pause.waits == [datahub_link.STATUS_INTERVAL]
+
     async def test_a_refused_car_is_asked_hourly_not_every_read(
         self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
     ) -> None:
