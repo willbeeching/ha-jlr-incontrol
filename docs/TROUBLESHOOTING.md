@@ -93,13 +93,13 @@ to once a minute.
 ## "Total range jumps between two values"
 
 That same car streamed its total range labelled km but in miles (374 beside a REST 600 km; 374
-miles is 602 km), so the sensor flipped between the two with each read. From 3.0.2 a streamed
-range is read as miles when it agrees with the last REST figure that way and the odometer shows
-the car has not driven enough to explain the fall, or the car has been caught doing it before. A
-range that really does fall or jump, after driving or refuelling, is still believed. 3.0.2 still
-showed the drop on a parked car, which sends its ranges without an odometer. From 3.0.3 a figure
-that could be the last one in miles waits for the next REST read, which settles the unit from then
-on. Diagnostics list the ranges found to be in miles under `ranges_in_miles`.
+miles is 602 km), so the sensor flipped between the two with each read. 3.0.2 tried to
+tell from the odometer which unit a figure was in, and still showed the drop on a parked car.
+
+From 3.0.3 the unit is learned from a report that both the stream and a normal read bring, and until
+then only the normal reads are shown. So for a while after a restart the ranges update every 15 to
+60 minutes rather than live. Diagnostics list the unit found for each range under `range_units`;
+`unknown` means no read has caught up with a streamed report yet.
 
 ## "Distances are in miles, or a unit I changed goes back"
 

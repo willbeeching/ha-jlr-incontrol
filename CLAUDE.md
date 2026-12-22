@@ -174,7 +174,8 @@ declared with a UK or EU region (both November 2026). `docs/DATA_HUB.md` has
 the user-facing detail; what matters when changing the code:
 
 - `datahub.py` is the client (private_key_jwt sign-in, DPoP on REST),
-  `stream.py` a minimal MQTT client, `datahub_link.py` the running link, and
+  `stream.py` a minimal MQTT client, `datahub_link.py` the running link,
+  `ranges.py` the unit of streamed ranges, and
   `vss.py` maps Data Hub signal names onto the status keys the InControl
   socket used, so entities upgraded from 2.x keep their ids and history.
   Laid side by side on real cars every value matched; keep it a renaming.
@@ -238,8 +239,8 @@ the user-facing detail; what matters when changing the code:
   count in `stats["fresh"]`, which is judged on a report time kept without them
   or the EV endpoint's reads (`_status_reports`): a report split across topics,
   `ev` first, or a car read while charging otherwise left its status "no newer". The stream token's `categories` claim is only
-  reported in diagnostics (`stream_categories`): nobody has documented it, so
-  do not gate on it.
+  reported in diagnostics (`stream_categories`). Do not gate on it: it listed all
+  six categories, `ev` among them, for two cars JLR refuse `ev` for.
   REST and the stream name charging differently, so the newer reading wins
   across names (`vss.current_values`): a charging signal is outranked when a
   strictly newer one disagrees about plugged or charging (the plug flag and
@@ -301,33 +302,19 @@ the user-facing detail; what matters when changing the code:
   arithmetic: they raised in rounding and closed the stream session. Ranges
   are not trustworthy either: a Range Rover Sport PHEV
   streamed `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km
-  (374 miles is 602 km, #74). Taking whichever of km or miles landed nearer the
-  held figure then turned a genuine 400, from 600, into 643.7, so miles now
-  takes evidence (`_range_reading`). Each distance keeps an anchor, the last
-  figure whose unit is trusted (REST's, or a streamed one that fitted with the
-  odometer to vouch for it), and a `km` reading is miles only if it fits the
-  anchor as miles and either the signal has been caught in miles before or the
-  anchor minus the reading is over four times the distance driven. Caught, a
-  reading that fits neither waits for REST. Distance driven only widens the fit
-  downwards, and an odometer older than the range has its age added at 250 km/h,
-  so one a second old is evidence and one from hours ago is not. A parked car
-  streams its ranges with no odometer, though, so 3.0.2 took a parked PHEV's
-  610 km, sent as 379, for a drop to 379 (#75). A figure that is the anchor in
-  miles, with no current odometer to explain the fall, is therefore not taken,
-  and the next REST read settles the unit (`_learn_range_unit`; diagnostics list
-  `ranges_in_miles` per car): miles if the figure is in miles what REST gave for
-  the same moment, or what REST gave both before and after it with an odometer
-  from since to show the fall was not driven; km, unlearning miles, if it is
-  REST's figure as it stands and the car cannot have driven down to it since.
-  Only REST unlearns: once caught, a streamed figure is converted or waits.
-  The same number is not the same reading: a long drive and a full tank looks
-  like miles, and a long drive alone like km. The reading held from a settled
-  figure is corrected in place, keeping its time, and the anchor with it. A `km` reading
-  taken on its label, or fitting either way, never moves the anchor. With no
-  anchor the label is trusted. The anchor moves only for a range and odometer
-  stamped the same time: a delayed range paired with a newer odometer hid the
-  driving between them, and a genuine 350 km then read as 563.3. Service
-  distances go through the same path.
+  (374 miles is 602 km, #75), while other cars do send km. The unit is not worked
+  out from the figure: nearest-wins, then the odometer, then a comparison with
+  the next read were each wrong somewhere in eight rounds of review, because a
+  range can honestly fall by 38%, a tank can be filled, and the stream and REST
+  each arrive late. `ranges.py` learns it only from one report that both have,
+  stamped within five seconds (over ten days of two cars, a REST read after a
+  streamed report never brought a newer time for it but once, by a second). Until one is had, REST's figure is
+  shown. It is judged from the figures held and the car's own times, never from
+  what came last, so no order of arrival changes it; keep it that way, and keep
+  the test that tries every order. A figure that would be REST's own in the
+  other unit is passed over until the next shared report, in case a car changes
+  unit as the odometer has. Service distances go through the same path.
+  Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;
   `redact.py` covers them. Never put a real owner's readings in tests or

@@ -234,12 +234,11 @@ Also measured:
   minutes until a streamed reading is newer than what REST has, and hourly after (still every 15
   minutes while a car's battery has not arrived on the stream). That Range Rover Sport PHEV
   also sent `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km: 374 miles is
-  602 km, so a range labelled km arrived in miles. A streamed range is read as miles only if it
-  agrees with the last trusted figure that way and either the car has been caught sending miles
-  before or the odometer shows it has not driven enough to explain the fall. A parked car
-  sends its ranges without an odometer: a figure that could be the last one in miles is then not
-  taken, and the next REST read settles which unit the stream uses. With no earlier figure the
-  label is trusted. Diagnostics list the ranges found to be in miles under `ranges_in_miles`.
+  602 km, so a range labelled km arrived in miles. Other cars send km,
+  so the unit is learned per car, from a report that both the stream and a REST read bring: they
+  carry the same time, and REST's unit is right. Until then REST's figure is shown, so after a
+  restart a car's ranges update with the reads, and live once a read has caught up with a streamed
+  report. Diagnostics list the unit found for each range under `range_units`.
 - The docs' Vehicle Data and Diagnostics pages list endpoints the published API spec does not:
   `/v1/vehicles/{vin}/alerts`, `/ev/hv-battery` and `/diagnostics`, and a `Capabilities` list on
   vehicle details that includes `live-data-streaming`. Neither car tested returned `Capabilities`,

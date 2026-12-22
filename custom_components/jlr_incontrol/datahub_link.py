@@ -69,6 +69,7 @@ from .datahub import (
     Tokens,
     certificate_expiry,
 )
+from .ranges import RangeLog
 from .redact import vehicle_label
 from .stream import (
     SUBSCRIPTION_STAGE,
@@ -178,9 +179,6 @@ _WITH_EV = {base: with_ev for with_ev, base in _WITHOUT_EV.items()}
 # A displayed charge and a true charge sent this close together belong to
 # each other; see vss.current_values.
 _CHARGE_TOGETHER = 60.0
-# A streamed range and a REST one stamped this close together are one report of
-# the car's: too little time to have driven, filled up or charged between.
-_RANGE_TOGETHER = 60.0
 
 
 def _category(topic: str) -> str:
@@ -588,62 +586,6 @@ def _place_odometer(
     return metres, scale, gap > 0
 
 
-def _range_reading(
-    as_km: float,
-    as_miles: float,
-    anchor: float | None,
-    driven: float | None,
-    miles_before: bool,
-    *,
-    odometer_current: bool = False,
-) -> tuple[str | None, bool, bool]:
-    """Which unit a streamed range labelled km is in, and which ones fit.
-
-    A Range Rover Sport PHEV streamed Range as 374 labelled km beside a REST
-    600 km, and 374 miles is 602 km (#74, #75). Taking whichever was nearer
-    the held figure then turned a genuine 400, from 600, into 643.7: a range
-    falls by a long way, honestly. So miles takes evidence, a figure that
-    fits as miles with either the signal caught in miles before or a fall the
-    odometer cannot account for.
-
-    ``anchor`` is the last figure whose unit is trusted, in km, and
-    ``driven`` the most the car can have driven since, in km, None where the
-    odometer cannot say. A reading fits within a few km and a few percent of
-    the anchor, or below it by up to twice the distance driven. Only below:
-    driving never raises a range, and allowing for it both ways read a
-    genuine 400 as miles again once the car had driven 20 km. The unit is
-    None when the reading should not be taken.
-
-    ``odometer_current`` is whether the odometer is as new as the range. A
-    parked car streams its ranges without one, and allowing for what it could
-    have driven since the last, hours ago, let any fall fit: 3.0.2 took a
-    parked car's 610 km, sent as 379, for a drop to 379 (#75). So a figure that
-    is the anchor in miles, with no current odometer to explain the fall, waits
-    for REST, which also settles the unit (_learn_range_unit).
-    """
-    if anchor is None:
-        return "km", False, False
-    slack = 3 + 0.03 * abs(anchor)
-    lowest, highest = anchor - slack - 2 * (driven or 0.0), anchor + slack
-    km_fits = lowest <= as_km <= highest
-    miles_fits = lowest <= as_miles <= highest
-    unit: str | None = "km"
-    if miles_before:
-        # Miles, or wait: only REST can say it now sends km. Filled up, a car
-        # sent 367 for 590 km, and that being the last figure in km was taken
-        # as proof that it did.
-        unit = "miles" if miles_fits else None
-    elif abs(as_km - anchor) <= slack:
-        unit = "km"
-    elif miles_fits and driven is not None and driven * 4 < anchor - as_km:
-        unit = "miles"
-    elif not (km_fits and odometer_current) and abs(as_miles - anchor) <= slack:
-        # Suspect, and nothing to settle it: wait for REST rather than guess,
-        # as the odometer does.
-        unit = None
-    return unit, km_fits, miles_fits
-
-
 def _same_value(held: Any, read: Any) -> bool:
     """Whether REST's value and the streamed one say the same thing.
 
@@ -655,13 +597,17 @@ def _same_value(held: Any, read: Any) -> bool:
     return _text(held).upper() == _text(read).upper()
 
 
+def _labelled_km(unit: Any) -> bool:
+    return _UNIT_METRES.get(str(unit or "").strip().lower()) == 1000.0
+
+
 def _in_rest_units(name: str, value: Any, unit: Any) -> Any:
     """A streamed distance in the unit REST uses for it.
 
     No unit, or REST's own, passes unchanged. A unit not known here is
     _UNCONVERTIBLE: a number in an unknown unit is a wrong reading, and the
     next REST read brings the right one. A range labelled "km" is not to be
-    believed either; see _range_reading, which has the figures to say.
+    believed either, and does not come here; see ranges.py.
     """
     rest = _REST_DISTANCE_METRES.get(name)
     if rest is None or not unit or isinstance(value, bool):
@@ -854,8 +800,10 @@ class DataHubLink:
             # The unit the stream named for each signal, names only, so the
             # next unit nobody has seen yet is in diagnostics, not a guess.
             "units": {},
-            # Values dropped: distances in a unit not known here, odometers no
-            # scale placed near the one held, and numbers that are not finite.
+            # Values dropped: distances in a unit not known here, ranges whose
+            # unit is not known yet or that something newer stands over,
+            # odometers no scale placed near the one held, and numbers that are
+            # not finite.
             "unconverted": 0,
             "last_message": None,
             "last_session_seconds": None,
@@ -876,16 +824,9 @@ class DataHubLink:
         # rate for good. A REST read that finds the stream missed a change
         # takes the name back out.
         self._battery_streamed: dict[str, set[str]] = {}
-        # For each car's distances the last figure whose unit is trusted, with
-        # the odometer then, and the signals caught sending miles labelled km.
-        # See _range_reading.
-        self._range_anchors: dict[str, dict[str, dict[str, Any]]] = {}
-        self._range_in_miles: dict[str, set[str]] = {}
-        # Each km-labelled range as last streamed, when, and the anchor then,
-        # for the next REST read to say which unit it was in.
-        self._range_sent: dict[
-            str, dict[str, tuple[float, datetime, dict[str, Any] | None]]
-        ] = {}
+        # Each car's distances, as streamed and as read, and which unit the
+        # stream turns out to send them in.
+        self._ranges: dict[str, dict[str, RangeLog]] = {}
         self._status_refused: set[str] = set()
         self._ev_due: dict[str, float] = {}
         # Consecutive transient failures per car, so a permanent one is said
@@ -1010,6 +951,10 @@ class DataHubLink:
                 and usable_battery(shown, values[shown])
             )
 
+        # A battery range not shown for want of its unit still comes from REST.
+        waiting = self._ranges.get(vin, {}).get(f"{_BATTERY}Range")
+        if waiting is not None and waiting.unsettled:
+            return False
         return all(streams(pair) for pair in _BATTERY_PAIRS)
 
     def _battery_awaits_stream(self) -> bool:
@@ -1665,29 +1610,9 @@ class DataHubLink:
         snapshot = _parse_time(body.get("timestamp"))
         signals = self.signals.setdefault(vin, {})
         flat = _flatten(body.get("Vehicle"), "Vehicle")
-        odometer, odometer_at = _finite(flat.get(_ODOMETER)), snapshot
-        if odometer is None:
-            last = signals.get(_ODOMETER, {})
-            since = last.get("time")
-            if since and snapshot and since <= snapshot:
-                odometer, odometer_at = _finite(last.get("value")), since
         for name, value in flat.items():
             if name == "Vehicle.VehicleIdentification.VIN":
                 continue
-            # REST's unit is right even where a newer streamed value is kept.
-            number = _finite(value)
-            if name in _REST_DISTANCE_METRES and number is not None:
-                self._learn_range_unit(
-                    vin, name, number, snapshot, odometer, odometer_at
-                )
-                anchors = self._range_anchors.setdefault(vin, {})
-                since = anchors.get(name, {}).get("time")
-                if not (since and snapshot and since > snapshot):
-                    anchors[name] = {
-                        "value": number,
-                        "time": snapshot,
-                        "odometer": odometer,
-                    }
             held = signals.get(name, {})
             seen = held.get("time")
             # A value stamped later than this answer is newer.
@@ -1702,6 +1627,11 @@ class DataHubLink:
             ):
                 self._battery_streamed.get(vin, set()).discard(name)
             signals[name] = {"value": value, "time": snapshot}
+        for name in _REST_DISTANCE_METRES:
+            number = _finite(flat.get(name))
+            if number is not None and snapshot:
+                self._range(vin, name).read(snapshot, number)
+                self._show_range(vin, name)
         self._note_charge_beside(vin)
         if snapshot:
             self._note_report(vin, snapshot)
@@ -2092,12 +2022,7 @@ class DataHubLink:
         fresh = False
         moved = False
         placed = False
-        # The odometer first: the ranges of the same report are checked
-        # against how far the car has driven, wherever it sits in the list.
-        for item in sorted(
-            _stream_signals(decoded),
-            key=lambda i: i.get("name") not in (_ODOMETER, "TraveledDistance"),
-        ):
+        for item in _stream_signals(decoded):
             if vin is None:
                 continue
             name = item.get("name")
@@ -2114,6 +2039,17 @@ class DataHubLink:
             if when is None:
                 self.stats["untimed"] += 1
                 self.stats["untimed_format"] = _time_format(item.get("timestamp"))
+            if name in _REST_DISTANCE_METRES and _labelled_km(item.get("unit")):
+                # Late or not: an older one still says which unit they are in.
+                self.stats["units"][name] = str(item["unit"])
+                if when and self._streamed_range(vin, name, item.get("value"), when):
+                    if self._note_report(vin, when):
+                        changed = True
+                    if not battery and self._note_status_report(vin, when):
+                        fresh = True
+                else:
+                    self.stats["unconverted"] += 1
+                continue
             held = self.signals.get(vin, {}).get(name, {}).get("time")
             if held and (when is None or when < held):
                 # Delivered late: JLR send out of order. An "unlocked" from
@@ -2158,11 +2094,6 @@ class DataHubLink:
                     odometer_set = {"since": when, "slack": slack}
             else:
                 value = _in_rest_units(name, value, unit)
-                if (
-                    name in _REST_DISTANCE_METRES
-                    and _UNIT_METRES.get(str(unit or "").strip().lower()) == 1000.0
-                ):
-                    value = self._in_trusted_unit(vin, name, value, when)
             if value is _UNCONVERTIBLE:
                 self.stats["unconverted"] += 1
                 _LOGGER.debug(
@@ -2218,162 +2149,38 @@ class DataHubLink:
             if moved:
                 self._emit_position(vin)
 
-    def _learn_range_unit(
-        self,
-        vin: str,
-        name: str,
-        rest: float,
-        snapshot: datetime | None,
-        odometer: float | None,
-        odometer_at: datetime | None,
-    ) -> None:
-        """What a REST figure says of the unit the stream last sent this in.
+    def _range(self, vin: str, name: str) -> RangeLog:
+        return self._ranges.setdefault(vin, {}).setdefault(name, RangeLog())
 
-        Miles, if in miles it is REST's figure for the same moment. From
-        another moment that is not enough: 374 km at the end of a long drive,
-        then a full tank, is 600, and that taught it miles and turned the next
-        400 km into 643.7. It then has to be what REST gave before it as well,
-        with an odometer from since to show the car did not drive the fall it
-        would be in km.
-
-        Km, if it is REST's figure as it stands and the car cannot have driven
-        there since from the same figure in miles. 373 miles is 600 km, and
-        after a long drive REST's own 373 unlearned it and showed the next
-        344 km as 214.
-
-        Either way the figure is done with, and what was made of it is put
-        right: REST can settle the unit from just before a reading it is then
-        too old to replace. The anchor with it, or the next reading is judged
-        against the wrong one: 349 km read as 561.7.
-        """
-        sent = self._range_sent.get(vin, {}).get(name)
-        if sent is None or snapshot is None:
-            return
-        as_km, when, anchor = sent
-        since = (snapshot - when).total_seconds()
-        if since < -_RANGE_TOGETHER:
-            return
-        as_miles = as_km * _MILE_METRES / 1000
-        slack = 3 + 0.03 * abs(rest)
-        is_km, is_miles = abs(as_km - rest) <= slack, abs(as_miles - rest) <= slack
-        if is_km == is_miles:
-            # Neither, so the car has moved on, or too short to tell apart.
-            del self._range_sent[vin][name]
-            return
-        # Km driven from the anchor's report to an odometer from since.
-        driven = None
-        if (
-            anchor is not None
-            and anchor["odometer"] is not None
-            and odometer is not None
-            and odometer_at is not None
-            and odometer_at >= when
-        ):
-            driven = max(odometer - anchor["odometer"], 0.0) / 1000
-        known = self._range_in_miles.setdefault(vin, set())
-        in_miles_before = name in known
-        if is_miles:
-            if since > _RANGE_TOGETHER and name not in known:
-                if anchor is None or driven is None:
-                    return
-                unit, _, _ = _range_reading(
-                    as_km, as_miles, anchor["value"], driven, False
-                )
-                if unit != "miles":
-                    return
-            known.add(name)
-            right = round(as_miles, 1)
-        else:
-            # The most it can have driven since: what time allows, or less if
-            # the odometer says so.
-            most = max(since, 0.0) * _ODOMETER_SPEED / 1000
-            if driven is not None and odometer_at is not None:
-                gap = max((snapshot - odometer_at).total_seconds(), 0.0)
-                most = min(most, driven + gap * _ODOMETER_SPEED / 1000)
-            if name in known and as_miles - rest <= slack + 2 * most:
-                return
-            known.discard(name)
-            right = as_km
-        del self._range_sent[vin][name]
-        held = self.signals.get(vin, {}).get(name)
-        if held and held.get("time") == when:
-            held["value"] = right
-        current = self._range_anchors.get(vin, {}).get(name)
-        if current is None:
-            return
-        if current["time"] == when:
-            current["value"] = float(right)
-        elif (
-            in_miles_before != is_miles
-            and current["time"]
-            and (current["time"] > snapshot)
-        ):
-            # From an earlier streamed figure, in the unit now known wrong.
-            # The REST figure being read takes its place.
-            del self._range_anchors[vin][name]
-
-    def _in_trusted_unit(
-        self, vin: str, name: str, value: Any, when: datetime | None
-    ) -> Any:
-        """A streamed distance labelled km, in the unit the evidence says."""
+    def _streamed_range(self, vin: str, name: str, value: Any, when: datetime) -> bool:
+        """Take in a range labelled km. True if it is now the one shown."""
         number = _finite(value)
         if number is None:
-            return value
-        anchor = self._range_anchors.get(vin, {}).get(name)
-        odometer = self.signals.get(vin, {}).get(_ODOMETER, {})
-        reading, at = _finite(odometer.get("value")), odometer.get("time")
-        driven = None
-        same_report = False
-        # An odometer from before the range leaves out what was driven in
-        # between, so that is allowed for at the most a car could drive: next
-        # to nothing for one stamped a second earlier, and no evidence at all
-        # for one from hours ago.
-        if (
-            anchor is not None
-            and anchor["odometer"] is not None
-            and reading is not None
-            and at is not None
-            and when is not None
-        ):
-            gap = max((when - at).total_seconds(), 0.0)
-            driven = (
-                max(reading - anchor["odometer"], 0.0) + gap * _ODOMETER_SPEED
-            ) / 1000
-            # Not "no gap": an odometer newer than the range also has none. A
-            # delayed range anchored beside one hid the driving between them,
-            # and the next genuine 350 km was shown as 563.3.
-            same_report = at == when
-        # The newest, by its own time: a figure left waiting is not held, so an
-        # older one delivered after it is not turned away as late, and took its
-        # place as the evidence.
-        waiting = self._range_sent.setdefault(vin, {})
-        if when is not None and (name not in waiting or when > waiting[name][1]):
-            waiting[name] = (number, when, anchor)
-        as_miles = number * _MILE_METRES / 1000
-        unit, km_fits, miles_fits = _range_reading(
-            number,
-            as_miles,
-            anchor["value"] if anchor else None,
-            driven,
-            name in self._range_in_miles.get(vin, set()),
-            odometer_current=driven is not None and bool(at and when and at >= when),
-        )
-        if unit is None:
-            return _UNCONVERTIBLE
-        taken, proven = value, km_fits and not miles_fits
-        if unit == "miles":
-            taken, proven = round(as_miles, 1), True
-            self._range_in_miles.setdefault(vin, set()).add(name)
-        # A figure taken on its label alone, or that fits either way, never
-        # becomes the anchor, or one mislabelled reading would confirm the
-        # next. Nor does one without an odometer of its own to go with it.
-        if proven and same_report:
-            self._range_anchors[vin][name] = {
-                "value": float(taken),
-                "time": when,
-                "odometer": reading,
-            }
-        return taken
+            return False
+        self._range(vin, name).streamed(when, number)
+        self._show_range(vin, name)
+        shown: datetime | None = self.signals.get(vin, {}).get(name, {}).get("time")
+        return shown == when
+
+    def _show_range(self, vin: str, name: str) -> None:
+        """Hold the figure the log says to show, in place of what is held.
+
+        Never over a newer one streamed with a label that can be believed.
+        """
+        shown = self._range(vin, name).shown()
+        signals = self.signals.setdefault(vin, {})
+        held = signals.get(name, {})
+        if shown is None:
+            return
+        km, when = shown
+        since = held.get("time")
+        if since and since > when and not held.get("judged"):
+            return
+        signals[name] = {
+            "value": int(km) if km.is_integer() else km,
+            "time": when,
+            "judged": True,
+        }
 
     def _unread(self, category: str, shape: str) -> None:
         self.stats["unread"] += 1
@@ -2452,7 +2259,15 @@ class DataHubLink:
                     "last_report": self.reports.get(vin),
                     "topics": self._categories(vin),
                     "battery_streamed": self._battery_streams(vin),
-                    "ranges_in_miles": sorted(self._range_in_miles.get(vin, set())),
+                    # Which unit the stream sends each range in, where the
+                    # car has sent any: "unknown" until REST has said.
+                    "range_units": {
+                        name: {True: "miles", False: "km", None: "unknown"}[
+                            log.in_miles
+                        ]
+                        for name, log in sorted(self._ranges.get(vin, {}).items())
+                        if log.in_miles is not None or log.unsettled
+                    },
                     # The latest fix's time on its own key: under the signal
                     # names it is redacted with the coordinates it belongs to.
                     "fix_time": self.signals.get(vin, {}).get(LATITUDE, {}).get("time"),
