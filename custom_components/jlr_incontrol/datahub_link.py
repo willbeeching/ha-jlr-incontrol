@@ -627,20 +627,20 @@ def _range_reading(
     lowest, highest = anchor - slack - 2 * (driven or 0.0), anchor + slack
     km_fits = lowest <= as_km <= highest
     miles_fits = lowest <= as_miles <= highest
-    if abs(as_km - anchor) <= slack and not (miles_fits and miles_before):
-        unit: str | None = "km"
-    elif miles_fits and (
-        miles_before or (driven is not None and driven * 4 < anchor - as_km)
-    ):
+    unit: str | None = "km"
+    if miles_before:
+        # Miles, or wait: only REST can say it now sends km. Filled up, a car
+        # sent 367 for 590 km, and that being the last figure in km was taken
+        # as proof that it did.
+        unit = "miles" if miles_fits else None
+    elif abs(as_km - anchor) <= slack:
+        unit = "km"
+    elif miles_fits and driven is not None and driven * 4 < anchor - as_km:
         unit = "miles"
-    elif km_fits and odometer_current:
-        unit = "km"
-    elif miles_before or abs(as_miles - anchor) <= slack:
-        # Caught in miles and fitting neither, or not caught yet and suspect:
-        # wait for REST rather than guess, as the odometer does.
+    elif not (km_fits and odometer_current) and abs(as_miles - anchor) <= slack:
+        # Suspect, and nothing to settle it: wait for REST rather than guess,
+        # as the odometer does.
         unit = None
-    else:
-        unit = "km"
     return unit, km_fits, miles_fits
 
 
@@ -2236,7 +2236,14 @@ class DataHubLink:
         with an odometer from since to show the car did not drive the fall it
         would be in km.
 
-        Km, if it is REST's figure as it stands, whatever was learned before.
+        Km, if it is REST's figure as it stands and the car cannot have driven
+        there since from the same figure in miles. 373 miles is 600 km, and
+        after a long drive REST's own 373 unlearned it and showed the next
+        344 km as 214.
+
+        Either way the figure is done with, and the reading held from it is put
+        right: REST can settle the unit from just before a reading it is then
+        too old to replace.
         """
         sent = self._range_sent.get(vin, {}).get(name)
         if sent is None or snapshot is None:
@@ -2247,25 +2254,48 @@ class DataHubLink:
             return
         as_miles = as_km * _MILE_METRES / 1000
         slack = 3 + 0.03 * abs(rest)
-        if abs(as_miles - rest) > slack:
-            if abs(as_km - rest) <= slack:
-                self._range_in_miles.get(vin, set()).discard(name)
+        is_km, is_miles = abs(as_km - rest) <= slack, abs(as_miles - rest) <= slack
+        if is_km == is_miles:
+            # Neither, so the car has moved on, or too short to tell apart.
+            del self._range_sent[vin][name]
             return
-        if abs(as_km - rest) > slack and since <= _RANGE_TOGETHER:
-            self._range_in_miles.setdefault(vin, set()).add(name)
-            return
+        # Km driven from the anchor's report to an odometer from since.
+        driven = None
         if (
-            anchor is None
-            or anchor["odometer"] is None
-            or odometer is None
-            or odometer_at is None
-            or odometer_at < when
+            anchor is not None
+            and anchor["odometer"] is not None
+            and odometer is not None
+            and odometer_at is not None
+            and odometer_at >= when
         ):
-            return
-        driven = max(odometer - anchor["odometer"], 0.0) / 1000
-        unit, _, _ = _range_reading(as_km, as_miles, anchor["value"], driven, False)
-        if unit == "miles":
-            self._range_in_miles.setdefault(vin, set()).add(name)
+            driven = max(odometer - anchor["odometer"], 0.0) / 1000
+        known = self._range_in_miles.setdefault(vin, set())
+        if is_miles:
+            if since > _RANGE_TOGETHER and name not in known:
+                if anchor is None or driven is None:
+                    return
+                unit, _, _ = _range_reading(
+                    as_km, as_miles, anchor["value"], driven, False
+                )
+                if unit != "miles":
+                    return
+            known.add(name)
+            right = round(as_miles, 1)
+        else:
+            # The most it can have driven since: what time allows, or less if
+            # the odometer says so.
+            most = max(since, 0.0) * _ODOMETER_SPEED / 1000
+            if driven is not None and odometer_at is not None:
+                gap = max((snapshot - odometer_at).total_seconds(), 0.0)
+                most = min(most, driven + gap * _ODOMETER_SPEED / 1000)
+            if name in known and as_miles - rest <= slack + 2 * most:
+                return
+            known.discard(name)
+            right = as_km
+        del self._range_sent[vin][name]
+        held = self.signals.get(vin, {}).get(name)
+        if held and held.get("time") == when:
+            held["value"] = right
 
     def _in_trusted_unit(
         self, vin: str, name: str, value: Any, when: datetime | None
@@ -2315,8 +2345,6 @@ class DataHubLink:
         if unit == "miles":
             taken, proven = round(as_miles, 1), True
             self._range_in_miles.setdefault(vin, set()).add(name)
-        elif proven:
-            self._range_in_miles.get(vin, set()).discard(name)
         # A figure taken on its label alone, or that fits either way, never
         # becomes the anchor, or one mislabelled reading would confirm the
         # next. Nor does one without an odometer of its own to go with it.
