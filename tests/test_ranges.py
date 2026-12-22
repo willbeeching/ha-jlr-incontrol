@@ -276,6 +276,19 @@ class TestWhatIsShown:
         for order in permutations(kinds[1:]):
             assert log_of(*self.IN_KM, *order).shown() == (482.8, at(30)), order
 
+    def test_two_labelled_for_one_time_are_nothing_to_judge_by(self) -> None:
+        # Whichever came second was what the next was held against, and 300 km
+        # stayed at the 610 before it.
+        for figures in ((482.8, 563.3), (563.3, 482.8)):
+            log = log_of(("sent", 0, 610), ("read", 0, 610))
+            for figure in figures:
+                log.labelled(at(30), figure)
+            log.streamed(at(60), 300)
+            assert log.shown() == (300, at(60))
+
+    def test_two_labelled_for_one_time_and_nothing_else_show_nothing(self) -> None:
+        assert log_of(("labelled", 0, 482.8), ("labelled", 0, 563.3)).shown() is None
+
     def test_a_label_that_is_right_says_the_unit_too(self) -> None:
         log = log_of(("labelled", 0, 482.8), ("sent", 0, 300))
         assert log.in_miles is True
@@ -374,31 +387,75 @@ def test_a_car_that_changes_unit_is_right_from_the_first_report_of_it(
     assert changed == 200
 
 
+# Each of these is another of them in the other unit, or close to it.
+FIGURES = [4, 6.4, 300, 482.8, 350, 563.3, 379, 610, 373, 600]
+KNOWN: list[list[Event]] = [
+    [],
+    [("sent", 0, 300), ("read", 0, 300)],
+    [("sent", 0, 379), ("read", 0, 610)],
+]
+
+
+def any_events(rng: random.Random, count: int) -> list[Event]:
+    """Few times and related figures, so that they meet and contradict."""
+    second = 1 / 60
+    times = rng.sample([0, second / 2, 1, 1 + second / 2, 60, 60 * 80], 3)
+    events = set()
+    for _ in range(count):
+        kind = rng.choice(["sent", "read", "labelled"])
+        null = kind == "read" and rng.random() < 0.3
+        events.add((kind, rng.choice(times), None if null else rng.choice(FIGURES)))
+    return sorted(events, key=str)
+
+
 def test_any_figures_at_all_end_the_same_in_any_order() -> None:
     """Not only what a car could send: close together, short, and unrelated."""
     rng = random.Random(1)
-    for _ in range(400):
-        events: list[Event] = [
-            (
-                rng.choice(["sent", "read", "labelled"]),
-                rng.randrange(6) / 60,
-                rng.choice([4, 6.4, 10, 100, 161, 259, 373, 600]),
-            )
-            for _ in range(5)
-        ]
-        events = [
-            (kind, when, None if kind == "read" and rng.random() < 0.3 else x)
-            for kind, when, x in events
-        ]
+    for _ in range(600):
+        known, events = rng.choice(KNOWN), any_events(rng, 5)
         # Of two REST reads of one time the last is shown, so there the order
         # does matter; not to the unit.
-        reads = [when for kind, when, _ in {*events} if kind == "read"]
+        reads = [when for kind, when, _ in (*known, *events) if kind == "read"]
         reread = len(reads) > len({*reads})
         ends = {
             (log.in_miles, None if reread else (log.shown(), log.waiting))
-            for log in (log_of(*order) for order in permutations(events))
+            for log in (log_of(*known, *order) for order in permutations(events))
         }
-        assert len(ends) == 1, events
+        assert len(ends) == 1, (known, events)
+
+
+def test_a_figure_set_aside_has_no_part_in_anything() -> None:
+    """Two streamed for one time leave what there would be with neither."""
+    rng = random.Random(3)
+    met = 0
+    for _ in range(4000):
+        events = [*rng.choice(KNOWN), *any_events(rng, 6)]
+        given: dict[tuple[str, float], set[float | None]] = {}
+        for kind, when, figure in events:
+            given.setdefault((kind, when), set()).add(figure)
+        aside = {
+            of for of, figures in given.items() if of[0] != "read" and len(figures) > 1
+        }
+        rest = [event for event in events if event[:2] not in aside]
+        if not aside or not rest:
+            continue
+        # Others of its kind in the same second then say no unit, rightly: any
+        # of them may be the report REST has.
+        if {(kind, int(when * 60)) for kind, when in aside} & {
+            (kind, int(when * 60)) for kind, when, _ in rest
+        }:
+            continue
+        met += 1
+        log, without = log_of(*events), log_of(*rest)
+        newest = max(when for _, when, _ in events)
+        if newest > max(when for _, when, _ in rest) + 60:
+            # Its time still counts to how long the others are held.
+            continue
+        assert (log.in_miles, log.shown()) == (
+            without.in_miles,
+            without.shown(),
+        ), events
+    assert met > 500
 
 
 def test_what_is_held_is_the_same_in_any_order() -> None:

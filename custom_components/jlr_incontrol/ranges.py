@@ -147,14 +147,24 @@ class RangeLog:
         for when in sorted({*self._read, *self._labelled, *self._sent}, reverse=True):
             if when in self._read:
                 return self._read[when][-1], when
-            for figures, learned in ((self._labelled, False), (self._sent, True)):
-                if len(figures.get(when, ())) != 1:
-                    continue
-                (figure,) = figures[when]
-                km = self._learned(figure) if learned else figure
+            if (km := self._right(when)) is not None:
+                return km, when
+            if len(self._sent.get(when, ())) == 1:
+                km = self._learned(self._sent[when][0])
                 if km is not None:
                     return km, when
         return None
+
+    def _right(self, when: datetime) -> float | None:
+        """The figure for a time that is right in km, None without one.
+
+        REST's, or one labelled right where REST has said nothing for it. Not
+        one of two so labelled, here or as what others are judged by.
+        """
+        if when in self._read:
+            return self._read[when][-1]
+        labelled = self._labelled.get(when, ())
+        return labelled[0] if len(labelled) == 1 else None
 
     def _learned(self, figure: float) -> float | None:
         """A figure of the doubtful kind in km, None if it is not to be shown.
@@ -167,9 +177,9 @@ class RangeLog:
             return None
         miles = round(figure * KM_PER_MILE, 1)
         km, other = (miles, figure) if self.in_miles else (figure, miles)
-        right = {when: x[-1] for when, x in self._labelled.items()}
-        right |= {when: x[-1] for when, x in self._read.items() if x[-1] is not None}
-        last = right[max(right)] if right else None
+        times = sorted({*self._read, *self._labelled}, reverse=True)
+        right = (self._right(when) for when in times)
+        last = next((km for km in right if km is not None), None)
         if last is not None and _near(other, last) and not _near(km, last):
             return None
         return km

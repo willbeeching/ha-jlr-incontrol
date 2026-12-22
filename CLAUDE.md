@@ -319,7 +319,8 @@ the user-facing detail; what matters when changing the code:
   as the odometer has. Every range reading goes through that log and nowhere
   else, REST's nulls and other labels included, and for one time REST's comes
   first, then one labelled other than km, then the rest: a null held outside it
-  let an older figure come back. Service distances go through the same path.
+  let an older figure come back. A figure set aside has no part in anything, and
+  with nothing left the sensor reads unknown. Service distances go through the same path.
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;

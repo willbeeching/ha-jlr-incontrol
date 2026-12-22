@@ -2174,11 +2174,19 @@ class DataHubLink:
         return shown == when
 
     def _show_range(self, vin: str, name: str) -> None:
-        """Hold the figure the log says to show."""
+        """Hold the figure the log says to show, or none if it has none.
+
+        One shown before may have been set aside since: of two for one time,
+        the first stayed on show.
+        """
+        signals = self.signals.setdefault(vin, {})
         if (shown := self._range(vin, name).shown()) is None:
+            # An answer with no time never went into the log, and stays.
+            if signals.get(name, {}).get("time"):
+                del signals[name]
             return
         km, when = shown
-        self.signals.setdefault(vin, {})[name] = {
+        signals[name] = {
             "value": int(km) if km is not None and km.is_integer() else km,
             "time": when,
         }

@@ -1514,6 +1514,29 @@ class TestStreamedRanges:
                     give(link, kind, when, value)
                 assert link.signals[KEPT][self.TOTAL]["value"] == 590
 
+    async def test_a_range_set_aside_with_nothing_behind_it_is_not_left_on_show(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # Two for one time, and nothing else ever given: the first stayed.
+        at = str(
+            int(datahub_link._parse_time("2026-11-07T10:00:00Z").timestamp() * 1000)
+        )
+        for figures in ((300, 350), (350, 300)):
+            seen: list[dict[str, str]] = []
+            link = DataHubLink(
+                hass, linked, on_status=lambda _, s, _t, seen=seen: seen.append(s)
+            )
+            del hub.datahub.status_result["Vehicle"]["Powertrain"]["FuelSystem"]
+            await link._async_read_status()
+            for figure in figures:
+                link._on_message(TOPIC, in_unit(self.TOTAL, at, figure, "miles"))
+                assert ("DISTANCE_TO_EMPTY_TOTAL" in seen[-1]) is (figure == figures[0])
+            assert self.TOTAL not in link.signals[KEPT]
+            # And it reads again with the next.
+            later = str(int(at) + 60_000)
+            link._on_message(TOPIC, in_unit(self.TOTAL, later, 340, "miles"))
+            assert seen[-1]["DISTANCE_TO_EMPTY_TOTAL"] == "547.2"
+
     async def test_a_range_in_a_unit_not_known_here_is_left_for_rest(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
