@@ -557,6 +557,40 @@ def _charging_in_socket_terms(status: dict[str, str]) -> None:
             status["EV_CHARGING_METHOD"] = method
 
 
+# Status keys worked out from a signal, beyond the one it is renamed to.
+_ALSO_FILLS = {
+    "Vehicle.TraveledDistance": ("ODOMETER", "ODOMETER_METER", "ODOMETER_MILES"),
+    "Vehicle.Body.Trunk.Rear.IsLocked": ("DOOR_BOOT_LOCK_STATUS",),
+    f"{_BATTERY}Range": ("EV_RANGE_ON_BATTERY_KM", "EV_RANGE_ON_BATTERY_MILES"),
+    CHARGE_CURRENT: ("EV_STATE_OF_CHARGE",),
+    **dict.fromkeys(
+        (_CHARGING_STATUS, _IS_CHARGING, *_PLUG_NAMES),
+        ("EV_CHARGING_STATUS", "EV_CHARGING_METHOD"),
+    ),
+}
+
+
+def unsaid_keys(signals: Mapping[str, Any], status: Mapping[str, str]) -> set[str]:
+    """The status keys the car has signals for that say nothing just now.
+
+    A null leaves its key out of the status, as if the car did not have the
+    thing, and an entity whose key is missing at startup is deleted. This is
+    how setup tells the two apart. A null for a whole branch counts for
+    everything under it.
+    """
+    fills = {f"Vehicle.{name}": (key,) for name, key in RENAMES.items()}
+    for name, keys in _ALSO_FILLS.items():
+        fills[name] = (*fills.get(name, ()), *keys)
+    empty = tuple(f"{name}." for name, value in signals.items() if value is None)
+    return {
+        key
+        for name, keys in fills.items()
+        if name in signals or name.startswith(empty)
+        for key in keys
+        if key not in status
+    }
+
+
 def usable_battery(name: str, value: Any) -> bool:
     """Whether a charge or charging reading says anything.
 

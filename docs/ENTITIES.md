@@ -228,6 +228,9 @@ charge until a newer true charge has moved more than 2 points from the one that 
 a displayed charge that arrives late never replaces a newer true one. An empty or unknown reading
 overrules nothing, and a charge outside 0 to 100 is not shown.
 
+A reading JLR send empty shows *unknown*. If that is the case when Home Assistant starts, an entity
+the car already has is kept, with its name and settings; an entity it never had is not created.
+
 Unfitted hardware commonly reports `UNKNOWN`, which would otherwise read as "window open" or
 "warning active". Those map to *unknown* rather than to a state.
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -25,7 +25,7 @@ def async_add_vehicle_entities(
     platform: Platform,
     coordinator: JlrCoordinator,
     async_add_entities: Callable[[Sequence[Entity]], None],
-    build: Callable[[str], Sequence[Entity]],
+    build: Callable[[str, Mapping[str, str]], Sequence[Entity]],
     protect: Callable[[str], set[str]] | None = None,
 ) -> None:
     """Create entities per vehicle, now and whenever a new one turns up.
@@ -43,8 +43,16 @@ def async_add_vehicle_entities(
     reports, so a car whose first snapshot has not landed yet builds nothing
     and is simply reconsidered on the next update, rather than being marked
     done and left with no sensors at all.
+
+    ``build`` takes the VIN and any status keys to assume on top of the car's
+    own. It is asked a second time with the keys the car has signals for but
+    sent as null, and of what that adds only the entities already registered
+    are kept. A hybrid restarted while its charge was null had its battery
+    sensor deleted, name and settings with it. A null alone never creates one:
+    unfitted hardware is null too.
     """
     built: set[str] = set()
+    registry = er.async_get(coordinator.hass)
 
     @callback
     def _add_missing() -> None:
@@ -52,9 +60,17 @@ def async_add_vehicle_entities(
         for vin in coordinator.data.get("vehicles", {}):
             if vin in built:
                 continue
-            entities = build(vin)
+            entities = list(build(vin, {}))
             if entities:
                 built.add(vin)
+                have = {entity.unique_id for entity in entities}
+                entities.extend(
+                    entity
+                    for entity in build(vin, _unsaid(coordinator, vin))
+                    if entity.unique_id not in have
+                    and entity.unique_id
+                    and registry.async_get_entity_id(platform, DOMAIN, entity.unique_id)
+                )
                 _prune(
                     coordinator,
                     entry,
@@ -69,6 +85,16 @@ def async_add_vehicle_entities(
 
     _add_missing()
     entry.async_on_unload(coordinator.async_add_listener(_add_missing))
+
+
+def _unsaid(coordinator: JlrCoordinator, vin: str) -> dict[str, str]:
+    """The keys the car reported as null, as if it had said UNKNOWN."""
+    link = coordinator.datahub
+    if link is None:
+        return {}
+    attributes = coordinator.data["vehicles"][vin].get("attributes", {})
+    keys = link.unsaid_keys(vin, plugs_in=_plugs_in(attributes))
+    return dict.fromkeys(keys, "UNKNOWN")
 
 
 @callback
@@ -188,10 +214,13 @@ def is_electrified(attributes: dict[str, Any], status: dict[str, Any]) -> bool:
     the one key verified absent on ICE and present on real EVs — use its
     presence as the fallback discriminator for unexpected fuelType strings.
     """
+    return _plugs_in(attributes) or "EV_STATE_OF_CHARGE" in status
+
+
+def _plugs_in(attributes: dict[str, Any]) -> bool:
+    """Whether the fuel type itself says the car has a charge port."""
     fuel = str(attributes.get("fuelType", "")).lower()
-    if "electric" in fuel or "hybrid" in fuel:
-        return True
-    return "EV_STATE_OF_CHARGE" in status
+    return "electric" in fuel or "hybrid" in fuel
 
 
 class JlrVehicleEntity(CoordinatorEntity[JlrCoordinator]):

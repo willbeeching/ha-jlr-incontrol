@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -1159,7 +1159,7 @@ async def async_setup_entry(
     distance_unit = _distance_unit_override(entry)
     pressure_unit = _pressure_unit_override(entry)
 
-    def build(vin: str) -> list[Any]:
+    def build(vin: str, assumed: Mapping[str, str]) -> list[Any]:
         vehicle = coordinator.data.get("vehicles", {}).get(vin, {})
         status = vehicle.get("status", {})
         attributes = vehicle.get("attributes", {})
@@ -1169,6 +1169,7 @@ async def async_setup_entry(
             # the car done; leaving it produces nothing and it is reconsidered
             # on the next update.
             return []
+        status = {**assumed, **status}
         entities: list[Any] = []
         entities.extend(
             JlrVehicleSensor(

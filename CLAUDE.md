@@ -253,6 +253,13 @@ the user-facing detail; what matters when changing the code:
   missing, when there is none: missing means no battery, and deletes entities.
   `_battery_streams` judges `current_values`, so it cannot differ from what is
   shown.
+  A null leaves its key out of the status, which setup would take as the car
+  not having the thing, and `_prune` deletes on that. So setup asks the link for
+  the keys that are null rather than absent (`unsaid_keys`, an empty answer and
+  a plug-in's refused EV endpoint included) and keeps what is already
+  registered for them, as unknown. A null never creates an entity: unfitted
+  hardware is null too. A hybrid restarted on a null charge lost its battery
+  sensor.
   While any permitted car's shown charge and
   charging signals (`_BATTERY_PAIRS`) have not each arrived on the stream as a
   reading newer than the one held, the status loop stays at the 15-minute rate

@@ -20,11 +20,13 @@ pytest.importorskip("pytest_homeassistant_custom_component")
 from doubles import KEPT, Doubles, FakeDataHub  # noqa: E402
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
+from homeassistant.helpers import entity_registry as er  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
 )
 
 from custom_components.jlr_incontrol import datahub_link  # noqa: E402
+from custom_components.jlr_incontrol.const import DOMAIN  # noqa: E402
 from custom_components.jlr_incontrol.coordinator import (  # noqa: E402
     FIRST_SNAPSHOT_TIMEOUT,
     Refresh,
@@ -33,6 +35,7 @@ from custom_components.jlr_incontrol.datahub import (  # noqa: E402
     DataHubAuthError,
     DataHubError,
     DataHubForbidden,
+    DataHubNotFound,
     DataHubRateLimited,
 )
 from custom_components.jlr_incontrol.datahub_link import DataHubLink  # noqa: E402
@@ -800,6 +803,161 @@ EV_ANSWER = {
         }
     },
 }
+
+
+def battery(tree: Any) -> dict[str, Any]:
+    return {
+        "timestamp": "2026-11-07T09:00:00.000Z",
+        "Vehicle": {"Powertrain": {"TractionBattery": tree}},
+    }
+
+
+class TestARestartWhileTheCarSaysNothing:
+    """A null is not the car lacking the thing.
+
+    A hybrid restarted while its EV endpoint sent a null charge had its battery
+    sensor deleted from the registry, name and settings with it.
+    """
+
+    BATTERY = {
+        "sensor": ("ev_battery", "ev_range", "ev_charging_status", "evcc_status"),
+        "binary_sensor": ("ev_plugged_in", "ev_charging", "ev_cable_connected"),
+    }
+
+    async def _start(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        ev: Any,
+        fuel: str | None = "PHEV Hybrid",
+        level: int | None = 42,
+    ) -> None:
+        class Hub(FakeDataHub):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self.ev_result = ev
+                self.vehicle_result["Vehicle"]["Powertrain"]["FuelType"] = fuel
+                powertrain = self.status_result["Vehicle"]["Powertrain"]
+                powertrain["FuelSystem"]["RelativeLevel"] = level
+
+        monkeypatch.setattr(datahub_link, "DataHubClient", hub.builder("datahub", Hub))
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    def _ids(self, hass: HomeAssistant) -> dict[str, str | None]:
+        registry = er.async_get(hass)
+        return {
+            key: registry.async_get_entity_id(platform, DOMAIN, f"{KEPT}_{key}")
+            for platform, keys in self.BATTERY.items()
+            for key in keys
+        }
+
+    @pytest.mark.parametrize(
+        ("ev", "lost"),
+        [
+            (
+                battery(
+                    {
+                        "StateOfCharge": {"Current": None},
+                        "Range": 40,
+                        "Charging": {"IsCharging": True, "IsPlugConnected": True},
+                    }
+                ),
+                {"ev_battery"},
+            ),
+            (
+                battery(
+                    {
+                        "StateOfCharge": {"Current": None},
+                        "Range": None,
+                        "Charging": {"IsCharging": None, "IsPlugConnected": None},
+                    }
+                ),
+                None,
+            ),
+            (battery(None), None),
+            (battery({}), None),
+            ({"timestamp": "2026-11-07T09:00:00.000Z", "Vehicle": None}, None),
+            (DataHubNotFound("GET ev answered 404"), None),
+        ],
+        ids=["charge", "each", "branch", "empty", "nothing", "404"],
+    )
+    async def test_registered_battery_entities_are_kept_and_unknown(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        ev: Any,
+        lost: set[str] | None,
+    ) -> None:
+        await self._start(hass, entry, hub, monkeypatch, EV_ANSWER)
+        before = self._ids(hass)
+        assert all(before.values())
+        registry = er.async_get(hass)
+        assert float(hass.states.get(before["ev_battery"]).state) == 64
+        registry.async_update_entity(before["ev_battery"], name="My battery")
+        # Twice: what one restart keeps, the next must not lose.
+        for _ in range(2):
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await self._start(hass, entry, hub, monkeypatch, ev)
+            assert self._ids(hass) == before
+            assert registry.async_get(before["ev_battery"]).name == "My battery"
+            for key, entity_id in before.items():
+                state = hass.states.get(entity_id)
+                if state and (lost is None or key in lost):
+                    assert state.state == "unknown", key
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_the_same_goes_for_any_reading(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        refused = DataHubForbidden("no ev")
+        await self._start(hass, entry, hub, monkeypatch, refused, "diesel")
+        registry = er.async_get(hass)
+        fuel = registry.async_get_entity_id("sensor", DOMAIN, f"{KEPT}_fuel_level")
+        assert float(hass.states.get(fuel).state) == 42
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await self._start(hass, entry, hub, monkeypatch, refused, "diesel", level=None)
+        assert hass.states.get(fuel).state == "unknown"
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    @pytest.mark.parametrize("fuel", ["diesel", None])
+    async def test_a_null_creates_nothing(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        fuel: str | None,
+    ) -> None:
+        # Hardware a car does not have is null too.
+        await self._start(hass, entry, hub, monkeypatch, battery(None), fuel)
+        assert not any(self._ids(hass).values())
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_a_refusal_still_clears_a_car_that_does_not_plug_in(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Charging entities an earlier version gave a diesel.
+        registry = er.async_get(hass)
+        registry.async_get_or_create(
+            "sensor", DOMAIN, f"{KEPT}_ev_battery", config_entry=entry
+        )
+        refused = DataHubForbidden("no ev")
+        await self._start(hass, entry, hub, monkeypatch, refused, "diesel")
+        assert self._ids(hass)["ev_battery"] is None
+        await hass.config_entries.async_unload(entry.entry_id)
 
 
 class TestBatteryFromTheEvEndpoint:

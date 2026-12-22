@@ -123,6 +123,9 @@ class FakeLink:
         self.connected = False
         self.stopped = True
 
+    def unsaid_keys(self, vin: str, *, plugs_in: bool) -> set[str]:
+        return set()
+
     def push(
         self,
         vin: str,

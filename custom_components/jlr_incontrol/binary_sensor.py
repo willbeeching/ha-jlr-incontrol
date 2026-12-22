@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -449,7 +449,7 @@ async def async_setup_entry(
     """
     coordinator = entry.runtime_data
 
-    def build(vin: str) -> list[BinarySensorEntity]:
+    def build(vin: str, assumed: Mapping[str, str]) -> list[BinarySensorEntity]:
         vehicle = coordinator.data.get("vehicles", {}).get(vin, {})
         status = vehicle.get("status", {})
         attributes = vehicle.get("attributes", {})
@@ -457,6 +457,7 @@ async def async_setup_entry(
             # Every one of these is gated on a status key, so without a
             # snapshot the answer is "none" rather than "this car has none".
             return []
+        status = {**assumed, **status}
         entities: list[BinarySensorEntity] = [
             JlrBinarySensor(coordinator, vin, description)
             for description in VEHICLE_BINARY_SENSORS
