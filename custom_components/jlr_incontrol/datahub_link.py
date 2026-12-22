@@ -2241,9 +2241,10 @@ class DataHubLink:
         after a long drive REST's own 373 unlearned it and showed the next
         344 km as 214.
 
-        Either way the figure is done with, and the reading held from it is put
+        Either way the figure is done with, and what was made of it is put
         right: REST can settle the unit from just before a reading it is then
-        too old to replace.
+        too old to replace. The anchor with it, or the next reading is judged
+        against the wrong one: 349 km read as 561.7.
         """
         sent = self._range_sent.get(vin, {}).get(name)
         if sent is None or snapshot is None:
@@ -2270,6 +2271,7 @@ class DataHubLink:
         ):
             driven = max(odometer - anchor["odometer"], 0.0) / 1000
         known = self._range_in_miles.setdefault(vin, set())
+        in_miles_before = name in known
         if is_miles:
             if since > _RANGE_TOGETHER and name not in known:
                 if anchor is None or driven is None:
@@ -2296,6 +2298,19 @@ class DataHubLink:
         held = self.signals.get(vin, {}).get(name)
         if held and held.get("time") == when:
             held["value"] = right
+        current = self._range_anchors.get(vin, {}).get(name)
+        if current is None:
+            return
+        if current["time"] == when:
+            current["value"] = float(right)
+        elif (
+            in_miles_before != is_miles
+            and current["time"]
+            and (current["time"] > snapshot)
+        ):
+            # From an earlier streamed figure, in the unit now known wrong.
+            # The REST figure being read takes its place.
+            del self._range_anchors[vin][name]
 
     def _in_trusted_unit(
         self, vin: str, name: str, value: Any, when: datetime | None

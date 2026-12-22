@@ -322,7 +322,7 @@ the user-facing detail; what matters when changing the code:
   Only REST unlearns: once caught, a streamed figure is converted or waits.
   The same number is not the same reading: a long drive and a full tank looks
   like miles, and a long drive alone like km. The reading held from a settled
-  figure is corrected in place, keeping its time. A `km` reading
+  figure is corrected in place, keeping its time, and the anchor with it. A `km` reading
   taken on its label, or fitting either way, never moves the anchor. With no
   anchor the label is trusted. The anchor moves only for a range and odometer
   stamped the same time: a delayed range paired with a newer odometer hid the

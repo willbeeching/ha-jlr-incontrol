@@ -1663,6 +1663,54 @@ class TestStreamedRanges:
         assert float(seen[-1]["DISTANCE_TO_EMPTY_TOTAL"]) == shown
         assert link.signals[KEPT][self.RANGE]["time"] == at
 
+    @pytest.mark.parametrize("earlier", [False, True])
+    @pytest.mark.parametrize(
+        ("held", "sent", "rest", "after", "shown"),
+        [
+            # Thought to send miles, and sends km.
+            (600, 373, 373, 349, 349),
+            # Thought to send km, being as low as it was before it was filled.
+            (370, 373, 600, 370, 595.5),
+        ],
+    )
+    async def test_a_unit_settled_late_corrects_what_the_next_is_judged_by(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        held: int,
+        sent: int,
+        rest: int,
+        after: int,
+        shown: float,
+        earlier: bool,
+    ) -> None:
+        link, _ = await self.held(hass, linked, hub, held)
+        if rest == sent:
+            link._range_in_miles[KEPT] = {self.RANGE}
+        seen: list[dict[str, str]] = []
+        link._on_status = lambda _, status, _t: seen.append(status)
+        nine = datahub_link._parse_time("2026-12-07T09:00:00Z").timestamp()
+
+        def stream(seconds: int, value: int, odometer: bool = True) -> None:
+            at = str(int((nine + seconds) * 1000))
+            items = json.loads(in_unit(self.RANGE, at, value, "km"))
+            if odometer:
+                items += json.loads(in_unit(self.ODOMETER, at, self.DRIVEN_NONE, "km"))
+            link._on_message(TOPIC, json.dumps(items).encode())
+
+        # The anchor moves to a figure the read is then just too old to replace,
+        # from the last report or the one before it.
+        stream(20, sent)
+        if earlier:
+            stream(40, sent, odometer=False)
+        await self._rest(link, hub, "09:00", rest, self.DRIVEN_NONE)
+        anchor = link._range_anchors[KEPT][self.RANGE]
+        assert anchor["value"] == pytest.approx(rest, abs=1)
+        assert anchor["odometer"] == self.DRIVEN_NONE * 1000
+        stream(120, after)
+        assert float(seen[-1]["DISTANCE_TO_EMPTY_TOTAL"]) == shown
+
     async def test_a_read_that_agrees_in_km_teaches_nothing(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
