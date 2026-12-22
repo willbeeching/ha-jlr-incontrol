@@ -2343,8 +2343,12 @@ class DataHubLink:
             # delayed range anchored beside one hid the driving between them,
             # and the next genuine 350 km was shown as 563.3.
             same_report = at == when
-        if when is not None:
-            self._range_sent.setdefault(vin, {})[name] = (number, when, anchor)
+        # The newest, by its own time: a figure left waiting is not held, so an
+        # older one delivered after it is not turned away as late, and took its
+        # place as the evidence.
+        waiting = self._range_sent.setdefault(vin, {})
+        if when is not None and (name not in waiting or when > waiting[name][1]):
+            waiting[name] = (number, when, anchor)
         as_miles = number * _MILE_METRES / 1000
         unit, km_fits, miles_fits = _range_reading(
             number,

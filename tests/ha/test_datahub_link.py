@@ -1711,6 +1711,30 @@ class TestStreamedRanges:
         stream(120, after)
         assert float(seen[-1]["DISTANCE_TO_EMPTY_TOTAL"]) == shown
 
+    @pytest.mark.parametrize("late", [False, True])
+    async def test_a_figure_delivered_late_does_not_replace_the_one_waiting(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        late: bool,
+    ) -> None:
+        # Down to 500 km (311 miles), then filled back up to 570 (355 miles).
+        link, _ = await self.held(hass, linked, hub, 570)
+        nine = datahub_link._parse_time("2026-12-07T09:00:00Z").timestamp()
+        older, newer = (nine - 600, 311), (nine, 355)
+        for at, value in (newer, older) if late else (older, newer):
+            link._on_message(
+                TOPIC, in_unit(self.RANGE, str(int(at * 1000)), value, "km")
+            )
+        await self._rest(link, hub, "09:00", 570, None)
+        assert self.RANGE in link._range_in_miles[KEPT]
+        seen: list[dict[str, str]] = []
+        link._on_status = lambda _, status, _t: seen.append(status)
+        again = str(int((nine + 300) * 1000))
+        link._on_message(TOPIC, in_unit(self.RANGE, again, 355, "km"))
+        assert seen[-1]["DISTANCE_TO_EMPTY_TOTAL"] == "571.3"
+
     async def test_a_read_that_agrees_in_km_teaches_nothing(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
