@@ -78,11 +78,15 @@ from .stream import (
     run_session,
 )
 from .vss import (
+    CHARGE_CURRENT,
+    CHARGE_DISPLAYED,
     LATITUDE,
     LONGITUDE,
     POSITION_SIGNALS,
     RENAMES,
     _text,
+    current_values,
+    outranked_readings,
     signals_to_position,
     to_attributes,
     to_position,
@@ -163,6 +167,30 @@ HEALTHY_FOR = 3 * 60 * 60.0
 # Measured in November 2026: the stream refused every login for owner
 # accounts, and the broker the portal names was not yet in public DNS.
 REJECTED_RETRY = 6 * 60 * 60.0
+# The topic layouts that add a car's "ev" category, each with the layout it is
+# without it. JLR file every TractionBattery signal under "ev", so without it
+# no battery reading streams (#74).
+_WITHOUT_EV = {
+    "each car, status, position and EV": "each car, status and position",
+    "each car, status and EV": "each car, status",
+}
+_WITH_EV = {base: with_ev for with_ev, base in _WITHOUT_EV.items()}
+# A displayed charge and a true charge sent this close together belong to
+# each other; see vss.current_values.
+_CHARGE_TOGETHER = 60.0
+
+
+def _category(topic: str) -> str:
+    """A topic's category, never the topic: it holds the account id and VIN."""
+    parts = topic.split("/")
+    if parts[2] != "vehicles":
+        return "#"  # the whole account
+    return parts[4] if len(parts) > 4 else "no category"
+
+
+def _ev_topic_cars(topics: list[str]) -> set[str]:
+    """The cars whose "ev" topic is among these."""
+    return {topic.split("/")[3] for topic in topics if topic.endswith("/ev")}
 
 
 @dataclass(frozen=True)
@@ -769,9 +797,26 @@ class DataHubLink:
         self._accepted: _Login | None = None
         # The topic layout that the broker let us subscribe with.
         self._shape: str | None = None
+        # The topics of the current or last subscription, for diagnostics.
+        self._topics: list[str] = []
+        # Until when each car's "ev" topic is left out, after the broker
+        # refused a subscription with it in: a refusal costs the connection,
+        # which would otherwise be paid at every hourly session.
+        self._ev_topic_due: dict[str, float] = {}
+        # What the stream token says it may carry. Nobody has documented the
+        # claim, so it is only reported, never acted on.
+        self._stream_categories: list[str] = []
+        # Set once the first status read has finished, however it went. It is
+        # what says which cars have an EV endpoint, and so which topics to ask
+        # for.
+        self._first_read = asyncio.Event()
         self._alpn_context: ssl.SSLContext | None = None
         # The newest time the car itself reported, per VIN, from either source.
         self.reports: dict[str, datetime] = {}
+        # The same without what "ev" topics brought, which is what the stream
+        # is judged on: a report split across topics, battery first, left its
+        # status "no newer" than the report and never fresh.
+        self._status_reports: dict[str, datetime] = {}
         # Latest value and vehicle time per signal, per VIN. Names and times go
         # into diagnostics; the values stay here.
         self.signals: dict[str, dict[str, dict[str, Any]]] = {}
@@ -872,8 +917,13 @@ class DataHubLink:
             self.hass, self._async_status_loop(), f"{DOMAIN} data hub status"
         )
         self._task = self.entry.async_create_background_task(
-            self.hass, self._async_run(), f"{DOMAIN} data hub"
+            self.hass, self._async_stream_after_first_read(), f"{DOMAIN} data hub"
         )
+
+    async def _async_stream_after_first_read(self) -> None:
+        """The stream, once it is known which cars to ask for battery data."""
+        await self._first_read.wait()
+        await self._async_run()
 
     async def async_stop(self) -> None:
         """Stop both loops and any journey read waiting, and close the stream."""
@@ -926,7 +976,10 @@ class DataHubLink:
         held = self.signals.get(vin, {})
         streamed = self._battery_streamed.get(vin, set())
         # The one shown is the first that says anything: to_status skips a
-        # null, and the stand-in is shown in its place.
+        # null, and the stand-in is shown in its place. A streamed reading that
+        # a newer REST one has overtaken is not being shown either, and the
+        # stream is behind.
+        outranked = outranked_readings(held)
         usable = {
             name
             for pair in _BATTERY_PAIRS
@@ -934,7 +987,8 @@ class DataHubLink:
             if name in held and usable_battery(name, held[name]["value"])
         }
         return all(
-            next((name for name in pair if name in usable), None) in streamed
+            (shown := next((n for n in pair if n in usable), None)) in streamed
+            and shown not in outranked
             for pair in _BATTERY_PAIRS
         )
 
@@ -950,7 +1004,11 @@ class DataHubLink:
         while not self.signed_out:
             retry_after = 0.0
             try:
-                await self._async_read_status()
+                try:
+                    await self._async_read_status()
+                finally:
+                    # Failed or not: the stream must not wait on a good read.
+                    self._first_read.set()
                 await self._async_probe_location()
                 await self._async_read_journeys()
             except DataHubAuthError as err:
@@ -1476,7 +1534,7 @@ class DataHubLink:
         if self._on_status is None or vin not in self._read_in_full:
             return
         reported = self.reports.get(vin)
-        values = {name: entry["value"] for name, entry in self.signals[vin].items()}
+        values = current_values(self.signals[vin])
         # The times go with the values they belong to. Read from the link
         # instead, a REST answer that had moved them on while it waited for
         # the EV endpoint paired the held armed alarm with its disarm's time.
@@ -1616,8 +1674,26 @@ class DataHubLink:
             ):
                 self._battery_streamed.get(vin, set()).discard(name)
             signals[name] = {"value": value, "time": snapshot}
+        self._note_charge_beside(vin)
         if snapshot:
             self._note_report(vin, snapshot)
+            self._note_status_report(vin, snapshot)
+
+    def _note_charge_beside(self, vin: str) -> None:
+        """Keep, with the displayed charge, the true charge that goes with it.
+
+        It is what a later true charge is measured against, to tell a car that
+        has charged from the usual gap between the two.
+        """
+        held = self.signals.get(vin, {})
+        shown, true = held.get(CHARGE_DISPLAYED), held.get(CHARGE_CURRENT)
+        if not shown or not true or not shown["time"] or not true["time"]:
+            return
+        if not usable_battery(CHARGE_CURRENT, true["value"]):
+            return
+        apart = abs((shown["time"] - true["time"]).total_seconds())
+        if apart <= _CHARGE_TOGETHER or "beside" not in shown:
+            shown["beside"] = true["value"]
 
     async def _async_read_ev(self, vin: str, token: str) -> bool:
         """Battery and charging, from the endpoint that carries them.
@@ -1684,6 +1760,12 @@ class DataHubLink:
             return True
         return False
 
+    def _note_status_report(self, vin: str, when: datetime) -> bool:
+        if vin not in self._status_reports or when > self._status_reports[vin]:
+            self._status_reports[vin] = when
+            return True
+        return False
+
     async def _async_stream_once(self) -> float:
         """One session. Returns how long it lasted."""
         try:
@@ -1707,6 +1789,7 @@ class DataHubLink:
             self._notify()
             return 0.0
         self.stream_enabled = True
+        self._stream_categories = list(stream.categories)
         ir.async_delete_issue(
             self.hass, DOMAIN, f"{ISSUE_DATAHUB_STREAM_OFF}_{self.entry.entry_id}"
         )
@@ -1740,8 +1823,9 @@ class DataHubLink:
                             topics=topics,
                             on_message=self._on_message,
                             on_subscribed=partial(
-                                self._on_subscribed, host, login, shape
+                                self._on_subscribed, host, login, shape, topics
                             ),
+                            on_refused=self._on_refused,
                             max_seconds=SESSION_SECONDS,
                         )
                     except MqttDropped as err:
@@ -1758,6 +1842,10 @@ class DataHubLink:
                             # The login was accepted; only the topics were
                             # not. Keep this login, try the next layout.
                             self._accepted = login
+                            for vin in _ev_topic_cars(topics):
+                                self._ev_topic_due[vin] = (
+                                    time.monotonic() + EV_REFUSED_RETRY
+                                )
                             continue
                         login_refused = True
                         break
@@ -1805,34 +1893,56 @@ class DataHubLink:
         The docs show the topic three ways in three places, and AWS IoT drops
         the whole connection when any filter in a subscription is not allowed,
         so each layout is its own connection, tried once, and the one that
-        works is kept.
+        works is kept. Kept by what it is without "ev", so that a car whose EV
+        endpoint answers later gets it at the next session.
         """
-        if self._shape is not None:
-            return [s for s in self._all_topic_sets(account) if s[0] == self._shape]
-        return self._all_topic_sets(account)
+        layouts = self._all_topic_sets(account)
+        if self._shape is None:
+            return layouts
+        base = _WITHOUT_EV.get(self._shape, self._shape)
+        return [s for s in layouts if s[0] in (base, _WITH_EV.get(base))]
+
+    def _ev_cars(self) -> list[str]:
+        """The cars to ask the stream for battery data."""
+        now = time.monotonic()
+        return [
+            v
+            for v in self.vehicles
+            if self.ev.get(v) == "permitted" and self._ev_topic_due.get(v, 0.0) <= now
+        ]
 
     def _all_topic_sets(self, account: str) -> list[tuple[str, list[str]]]:
         vins = self.vehicles
         if not vins:
             return [("whole account", [f"account/{account}/#"])]
-        # The two that name exact categories go first: wildcards were measured
+        ev = self._ev_cars()
+
+        def each(*categories: str, with_ev: bool = False) -> list[str]:
+            return [
+                f"account/{account}/vehicles/{v}/{category}"
+                for v in vins
+                for category in (
+                    (*categories, "ev") if with_ev and v in ev else categories
+                )
+            ]
+
+        # The ones that name exact categories go first: wildcards were measured
         # to cost a dropped connection, and every restart would pay for them
-        # again. Position comes before status alone because AWS IoT drops the
-        # connection over any filter it does not allow, and a car not declared
-        # for location may be one, so status alone is the fallback.
+        # again. AWS IoT drops the connection over any filter it does not
+        # allow, and a car not declared for location may be one, so each layout
+        # with position is followed by ones without. "ev" is asked only for a
+        # car whose EV endpoint answers, and status and position without it
+        # comes before status with it: a refused "ev" must not cost position.
+        exact: list[tuple[str, list[str]]] = []
+        for categories, label in (
+            (("status", "position"), "each car, status and position"),
+            (("status",), "each car, status"),
+        ):
+            if ev:
+                exact.append((_WITH_EV[label], each(*categories, with_ev=True)))
+            exact.append((label, each(*categories)))
         return [
-            (
-                "each car, status and position",
-                [
-                    f"account/{account}/vehicles/{v}/{category}"
-                    for v in vins
-                    for category in ("status", "position")
-                ],
-            ),
-            (
-                "each car, status",
-                [f"account/{account}/vehicles/{v}/status" for v in vins],
-            ),
+            *exact,
             (
                 "each car, all categories",
                 [f"account/{account}/vehicles/{v}/#" for v in vins],
@@ -1903,7 +2013,9 @@ class DataHubLink:
             self._alpn_context = await self.hass.async_add_executor_job(build)
         return self._alpn_context
 
-    def _on_subscribed(self, host: str, login: _Login, shape: str) -> None:
+    def _on_subscribed(
+        self, host: str, login: _Login, shape: str, topics: list[str]
+    ) -> None:
         if self.broker != host or self._login != login or self._shape != shape:
             _LOGGER.info(
                 "Data Hub stream connected (%s, %s, %s)", host, login.label, shape
@@ -1911,9 +2023,25 @@ class DataHubLink:
         self.broker = host
         self._login = login
         self._shape = shape
+        self._topics = topics
+        # Accepted after all: it was position that had been refused.
+        for vin in _ev_topic_cars(topics):
+            self._ev_topic_due.pop(vin, None)
         self._came_back("stream")
         self.stats["sessions"] += 1
         self._set_connected(True)
+
+    def _on_refused(self, refused: list[str]) -> None:
+        """Filters the broker turned down while keeping the connection.
+
+        Nothing is retried: the reads carry on at their rate for whatever does
+        not arrive. They are only no longer listed as subscribed.
+        """
+        self._topics = [topic for topic in self._topics if topic not in refused]
+        _LOGGER.debug(
+            "Data Hub stream refused: %s",
+            ", ".join(sorted({_category(topic) for topic in refused})),
+        )
 
     def _on_message(self, topic: str, payload: bytes) -> None:
         self.stats["messages"] += 1
@@ -1928,6 +2056,10 @@ class DataHubLink:
             return
         snapshot_held = vin in self._read_in_full
         changed = False
+        # Not battery messages: "fresh" lets status reads go hourly, and a
+        # parked car charging says nothing of its doors and tyres streaming.
+        battery = parts[-1] == "ev"
+        fresh = False
         moved = False
         placed = False
         # The odometer first: the ranges of the same report are checked
@@ -1960,6 +2092,7 @@ class DataHubLink:
                 # current. A value the same age is taken; it is a redelivery.
                 continue
             unit = item.get("unit")
+            before = self.signals.get(vin, {}).get(name, {})
             if unit:
                 self.stats["units"][name] = str(unit)
             value: Any = item.get("value")
@@ -2006,11 +2139,20 @@ class DataHubLink:
                     "Data Hub %s %s not taken, in %s", vehicle_label(vin), name, unit
                 )
                 continue
+            # A redelivery is the same reading, and keeps the true charge that
+            # went with it: taken afresh it was paired with a newer REST one,
+            # and put the old displayed charge back on show.
+            beside = (
+                {"beside": before["beside"]}
+                if "beside" in before and before["time"] == when
+                else {}
+            )
             self.signals.setdefault(vin, {})[name] = {
                 "value": value,
                 "time": when,
                 "unit": unit,
                 **odometer_set,
+                **beside,
             }
             # Only a reading taken, and newer than one held: not one dropped
             # above, and not a redelivery, which proves nothing.
@@ -2026,6 +2168,8 @@ class DataHubLink:
                 self._battery_streamed.setdefault(vin, set()).add(name)
             if when and self._note_report(vin, when):
                 changed = True
+            if when and not battery and self._note_status_report(vin, when):
+                fresh = True
             moved = moved or name in POSITION_SIGNALS
             _LOGGER.debug(
                 "Data Hub %s %s at %s", vehicle_label(vin), name, item.get("timestamp")
@@ -2033,9 +2177,11 @@ class DataHubLink:
         if not placed:
             self._unread(parts[-1], _shape(decoded))
             return
+        if vin is not None:
+            self._note_charge_beside(vin)
+        if fresh and snapshot_held:
+            self.stats["fresh"] += 1
         if changed:
-            if snapshot_held:
-                self.stats["fresh"] += 1
             self._notify()
         if vin is not None and vin in self.signals:
             self._emit(vin)
@@ -2146,6 +2292,16 @@ class DataHubLink:
                 times[key] = when
         return times
 
+    def _categories(self, vin: str) -> list[str]:
+        """What is subscribed for a car, categories only."""
+        return sorted(
+            {
+                _category(topic)
+                for topic in self._topics
+                if topic.split("/")[2] != "vehicles" or topic.split("/")[3] == vin
+            }
+        )
+
     def diagnostics(self) -> dict[str, Any]:
         """What the link has seen, without values or identifiers."""
         return {
@@ -2160,10 +2316,12 @@ class DataHubLink:
             "login": self._login.label if self._login else None,
             "accepted_login": self._accepted.label if self._accepted else None,
             "topics": self._shape,
+            "stream_categories": self._stream_categories,
             "stats": dict(self.stats),
             "vehicles": {
                 vehicle_label(vin): {
                     "last_report": self.reports.get(vin),
+                    "topics": self._categories(vin),
                     "battery_streamed": self._battery_streams(vin),
                     # The latest fix's time on its own key: under the signal
                     # names it is redacted with the coordinates it belongs to.

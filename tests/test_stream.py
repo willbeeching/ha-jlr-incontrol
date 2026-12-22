@@ -326,6 +326,25 @@ class TestASession:
             reason, _ = await session(broker, topics=["a/#", "b/#"])
         assert reason == "closed by broker"
 
+    async def test_the_refused_filters_are_named_after_subscribing(self) -> None:
+        async def script(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            await broker.take(r)
+            w.write(CONNACK_OK)
+            await broker.take(r)
+            w.write(bytes([0x90, 5, 0, 1, 0, 0x80, 0]))
+            await w.drain()
+
+        heard: list[object] = []
+        broker = Broker(script)
+        async with broker:
+            await session(
+                broker,
+                topics=["a/status", "a/ev", "b/status"],
+                on_subscribed=lambda: heard.append("subscribed"),
+                on_refused=heard.append,
+            )
+        assert heard == ["subscribed", ["a/ev"]]
+
     async def test_it_leaves_at_its_time_limit(self) -> None:
         async def script(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
             await broker.take(r)

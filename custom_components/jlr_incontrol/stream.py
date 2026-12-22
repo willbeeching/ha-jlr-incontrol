@@ -154,6 +154,7 @@ async def run_session(
     topics: Sequence[str],
     on_message: Callable[[str, bytes], None],
     on_subscribed: Callable[[], None] | None = None,
+    on_refused: Callable[[list[str]], None] | None = None,
     keepalive: float = 60,
     max_seconds: float | None = None,
 ) -> str:
@@ -247,6 +248,12 @@ async def run_session(
                 stage = ""
                 if on_subscribed:
                     on_subscribed()
+                # One code per filter, in the order asked.
+                refused = [
+                    t for t, code in zip(topics, body[2:], strict=False) if code == 0x80
+                ]
+                if refused and on_refused:
+                    on_refused(refused)
     except asyncio.IncompleteReadError:
         if stage:
             raise MqttDropped(stage) from None

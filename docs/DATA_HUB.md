@@ -54,7 +54,9 @@ minutes with your phone to hand.
      user. Without it JLR refuse that car's location.
    - when it asks for a public certificate, paste the whole block Home Assistant showed, from
      `-----BEGIN CERTIFICATE-----` to `-----END CERTIFICATE-----`.
-3. On the client's page, turn **Toggle your stream** on.
+3. On the client's page, turn **Toggle your stream** on. JLR's guide says the broker sends only
+   the signals selected for the stream in the portal, so for an electric or plug-in car include
+   the EV (traction battery) signals.
 4. Copy the client ID it shows (it looks like `dsas-0123456789ab`) into Home Assistant and
    submit.
 5. Home Assistant shows a link and a code. Open the link on your phone, sign in with your JLR
@@ -85,8 +87,9 @@ data.jlr.com.
   than the ones held. A Range Rover Sport PHEV in December 2026 (#74) streamed doors, tyres and
   fuel, so the hourly rate left its charge up to an hour old: the stream has one topic per data
   category, JLR's catalog files every `TractionBattery` signal under `ev` (as an owner read from
-  `/v1/categories`), and the integration subscribes only to `status` and `position`. A battery
-  range alone, or an out-of-date charge, does not count, and if a later REST read finds a
+  `/v1/categories`), and the integration then subscribed only to `status` and `position`. From
+  3.0.2 it subscribes to `ev` as well, but delivery on that topic has not yet been seen on a real
+  car. A battery range alone, or an out-of-date charge, does not count, and if a later REST read finds a
   different charge or charging state than the stream delivered, reads go back to every 15
   minutes until the stream delivers again. An empty or unknown charge or charging state does not
   count either. Diagnostics show `battery_streamed` per car. The
@@ -96,12 +99,26 @@ data.jlr.com.
   is asked once an hour instead, so a declaration made later is picked up within the hour without
   asking every 15 minutes in the meantime. The answer per car is in diagnostics under `location`.
   The stream also subscribes to each car's `position` topic alongside `status`; if the broker will
-  not allow it, the link falls back to status alone.
+  not allow it, the link leaves it out.
 - **Battery and charging**: from their own endpoint (`/ev`), read with each status read for a car
   that has a charge port. The status snapshot carries none of it, so without this a plug-in car had
   no battery readings until the stream delivered. A car without a charge port is refused there,
   and is asked again once a day rather than every read. The answer per car is in diagnostics under
-  `ev`.
+  `ev`. From 3.0.2 the stream also subscribes to the `ev` topic of each car that answers here. The
+  stream waits for the first status read so that it knows which cars those are, and a car that
+  starts answering later is added at the next stream session. If the broker refuses a
+  subscription with `ev` in it, `ev` is left out for 24 hours. If it refuses the one filter but
+  keeps the connection, `ev` is just not listed as subscribed. Messages on `ev` do not count
+  towards the stream having delivered, so they never make status reads hourly. Diagnostics show
+  the categories subscribed per car under `topics`, and `stream_categories` shows what the stream
+  token says it may carry, if it says anything. No message on `ev` has been seen on a real car
+  yet.
+- **Which reading wins**: the EV endpoint and the stream name charging differently (a true charge
+  and a charging flag against a displayed charge and a charging status). A charging or plug
+  reading gives way when a newer one disagrees with it, and the flags show the newer answer. The
+  displayed charge gives way to the true one only when the true one is newer and has moved more
+  than 2 points from the figure that went with the displayed one, so the battery level does not
+  swap between the two on each read.
 - **Journeys**: for the **Last journey** and **Recent journeys** sensors. Read when the link starts, five minutes after the
   stream sends the position that ends a journey, and every six hours in case the stream missed
   one. The stream resends its last position each time it reconnects, with the same time on it, so
@@ -206,7 +223,7 @@ Also measured:
   MQTT client ID. With that login it then hung up on the docs' own subscription,
   `account/{accountId}/vehicles/{vin}/#`. The link keeps the accepted login and tries the other
   topic layouts the docs show, once each, starting with the exact `status` and `position` topics,
-  which the broker accepts. That name is not a portal typo:
+  which the broker accepts. The broker name is not a portal typo:
   the portal reads it from JLR's own `/account/credential/stream` API. The portal also shows every
   stream detail in capitals through CSS, so the capitals are not the username's real case. The
   stream connects and subscribes on owner accounts, and delivers while the car is driven. On an
@@ -215,7 +232,7 @@ Also measured:
   fix of the drive: the stream sends position at the end of a journey, not during it. On two cars the
   stream's message came about 16 seconds after the car's own report time. Status is read every 15
   minutes until a streamed reading is newer than what REST has, and hourly after (still every 15
-  minutes while a car's battery comes only from the EV endpoint). That Range Rover Sport PHEV
+  minutes while a car's battery has not arrived on the stream). That Range Rover Sport PHEV
   also sent `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km: 374 miles is
   602 km, so a range labelled km arrived in miles. A streamed range is read as miles only if it
   agrees with the last trusted figure that way and either the car has been caught sending miles
@@ -242,9 +259,10 @@ Also measured:
   tried last and where the broker hung up (before the login was accepted, or before the
   subscription was confirmed). Until one works the link tries five, once each: the username as
   issued and in capitals, each with its own client id and as the client id, then port 443. Once a
-  login is accepted it keeps it, and tries the topic layouts once each: status and position per car,
-  status alone per car, every category per car, each car with no category, the whole account, the
-  account id in capitals, and the first car alone. `accepted_login` and `topics` in diagnostics show where it got to. If a
+  login is accepted it keeps it, and tries the topic layouts once each: status and position per car
+  with EV for cars that have it, status and position, status with EV, status alone, every category
+  per car, each car with no category, the whole account, the account id in capitals, and the first
+  car alone. `accepted_login` and `topics` in diagnostics show where it got to. If a
   round ends with nothing working it leaves the stream for six hours before trying again.
 - **The integration asks to be reconfigured**: JLR stopped accepting the link, because the
   client was deleted, its certificate replaced, or consent withdrawn. Choose **Reconfigure** on

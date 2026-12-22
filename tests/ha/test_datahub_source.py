@@ -774,6 +774,12 @@ class TestStartingUpWithAStreamThatSpeaksFirst:
             return "unreachable"
 
         monkeypatch.setattr(datahub_link, "run_session", speaks_first)
+        # The stream now waits for the first status read, but still speaks
+        # before a car's first full one when that read fails, so it is let
+        # loose early here to hold the guard on what it sends.
+        monkeypatch.setattr(
+            DataHubLink, "_async_stream_after_first_read", DataHubLink._async_run
+        )
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         assert registry.async_get(fuel) is not None

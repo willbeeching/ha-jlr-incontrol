@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from custom_components.jlr_incontrol.vss import (
+    current_values,
     signals_to_position,
     to_attributes,
     to_position,
@@ -322,3 +323,139 @@ class TestTheEvEndpointInSocketTerms:
         result = to_status(self.ev(IsPlugConnected=True), None)
         assert "EV_CHARGING_STATUS" not in result
         assert to_status({}, None) == {}
+
+
+BATTERY = "Vehicle.Powertrain.TractionBattery."
+CABLE = "Charging.ChargingPort.AnyPosition.IsChargingCableConnected"
+FLAG = "Charging.IsPlugConnected"
+
+
+def held(*readings: tuple[str, object, int | None]) -> dict[str, dict[str, object]]:
+    """Signals as the link holds them; a time is any comparable thing."""
+    return {
+        f"{BATTERY}{name}": {"value": value, "time": when}
+        for name, value, when in readings
+    }
+
+
+def kept(*readings: tuple[str, object, int | None]) -> set[str]:
+    return {name.removeprefix(BATTERY) for name in current_values(held(*readings))}
+
+
+class TestCurrentValues:
+    @pytest.mark.parametrize(
+        ("older", "newer"),
+        [
+            (("Charging.Status", "CHARGING"), ("Charging.IsCharging", False)),
+            (("Charging.Status", "PAUSED"), ("Charging.IsCharging", True)),
+            (("Charging.Status", "FAULT"), (FLAG, False)),
+            (("Charging.Status", "UNKNOWN"), ("Charging.Method", "NOTCONNECTED")),
+            (("Charging.Status", "UNKNOWN"), ("Charging.IsCharging", True)),
+            (("Charging.Status", ""), ("Charging.IsCharging", False)),
+            (("Charging.Status", "NOTCONNECTED"), (FLAG, True)),
+            (("Charging.Method", "WIRED"), ("Charging.Status", "NOTCONNECTED")),
+            ((FLAG, True), (CABLE, True)),
+            ((CABLE, "TRUE"), (FLAG, False)),
+        ],
+    )
+    def test_a_newer_reading_that_disagrees_drops_the_older(
+        self, older: tuple[str, object], newer: tuple[str, object]
+    ) -> None:
+        for order in (((*older, 1), (*newer, 2)), ((*newer, 2), (*older, 1))):
+            assert older[0] not in kept(*order)
+            assert newer[0] in kept(*order)
+
+    @pytest.mark.parametrize(
+        ("older", "newer"),
+        [
+            (("Charging.Status", "PAUSED"), ("Charging.IsCharging", False)),
+            (("Charging.Status", "NOTCONNECTED"), (FLAG, False)),
+            (("Charging.Status", "BULKCHARGED"), ("Charging.IsCharging", False)),
+            (("Charging.Method", "UNKNOWN"), (FLAG, False)),
+            (("Charging.Method", "WIRELESS"), ("Charging.IsCharging", False)),
+        ],
+    )
+    def test_readings_that_agree_are_both_kept(
+        self, older: tuple[str, object], newer: tuple[str, object]
+    ) -> None:
+        assert kept((*older, 1), (*newer, 2)) == {older[0], newer[0]}
+
+    @pytest.mark.parametrize("times", [(1, 1), (None, 2), (1, None), (None, None)])
+    def test_equal_or_missing_times_outrank_nothing(
+        self, times: tuple[int | None, int | None]
+    ) -> None:
+        readings = (
+            ("Charging.Status", "CHARGING", times[0]),
+            ("Charging.IsCharging", False, times[1]),
+        )
+        assert kept(*readings) == {"Charging.Status", "Charging.IsCharging"}
+
+    @pytest.mark.parametrize(
+        ("older", "newer", "answer"),
+        [
+            ((FLAG, True), ("Charging.Status", "NOTCONNECTED"), False),
+            ((CABLE, "TRUE"), ("Charging.Method", "NOTCONNECTED"), False),
+            (("Charging.IsCharging", True), ("Charging.Status", "PAUSED"), False),
+            (("Charging.IsCharging", True), (FLAG, False), False),
+            (("Charging.IsCharging", False), ("Charging.Status", "CHARGING"), True),
+        ],
+    )
+    def test_a_contradicted_flag_takes_the_newer_answer(
+        self, older: tuple[str, object], newer: tuple[str, object], answer: bool
+    ) -> None:
+        values = current_values(held((*older, 1), (*newer, 2)))
+        assert values[f"{BATTERY}{older[0]}"] is answer
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            (FLAG, None),
+            (CABLE, "UNKNOWN"),
+            ("Charging.IsCharging", None),
+            ("Charging.Status", "UNKNOWN"),
+        ],
+    )
+    def test_a_reading_that_says_nothing_outranks_nothing(
+        self, name: str, value: object
+    ) -> None:
+        older = FLAG if name == CABLE else CABLE
+        signals = held((older, True, 1), (name, value, 2))
+        if name != older:
+            assert current_values(signals)[f"{BATTERY}{older}"] is True
+
+    def test_the_plug_is_remembered_when_only_the_status_knew_it(self) -> None:
+        signals = held(
+            ("Charging.Status", "CHARGING", 1), ("Charging.IsCharging", False, 2)
+        )
+        assert current_values(signals)[f"{BATTERY}{FLAG}"] is True
+
+    def test_no_plug_is_made_up_for_a_status_that_knew_none(self) -> None:
+        readings = (
+            ("Charging.Status", "UNKNOWN", 1),
+            (FLAG, False, 2),
+        )
+        assert kept(*readings) == {FLAG}
+
+    @pytest.mark.parametrize(
+        ("current", "beside", "when", "shown"),
+        [
+            (68, 66, 2, True),
+            (69, 66, 2, False),
+            (40, 66, 2, False),
+            (80, 66, 1, True),
+            (80, 66, 0, True),
+            (80, None, 2, True),
+            (80, "UNKNOWN", 2, True),
+            ("UNKNOWN", 66, 2, True),
+        ],
+    )
+    def test_the_displayed_charge(
+        self, current: object, beside: object, when: int, shown: bool
+    ) -> None:
+        signals = held(
+            ("StateOfCharge.Displayed", 70, 1),
+            ("StateOfCharge.Current", current, when),
+        )
+        if beside is not None:
+            signals[f"{BATTERY}StateOfCharge.Displayed"]["beside"] = beside
+        assert (f"{BATTERY}StateOfCharge.Displayed" in current_values(signals)) is shown

@@ -26,6 +26,23 @@ from typing import Any
 METRES_PER_MILE = 1609.344
 KM_PER_MILE = 1.609344
 
+_BATTERY = "Vehicle.Powertrain.TractionBattery."
+CHARGE_DISPLAYED = f"{_BATTERY}StateOfCharge.Displayed"
+CHARGE_CURRENT = f"{_BATTERY}StateOfCharge.Current"
+_CHARGING_STATUS = f"{_BATTERY}Charging.Status"
+_CHARGING_METHOD = f"{_BATTERY}Charging.Method"
+_IS_CHARGING = f"{_BATTERY}Charging.IsCharging"
+# One flag under two names, the stream's and the EV endpoint's.
+_PLUG_NAMES = (
+    f"{_BATTERY}Charging.ChargingPort.AnyPosition.IsChargingCableConnected",
+    f"{_BATTERY}Charging.IsPlugConnected",
+)
+# The displayed and true charge differ by a few points on a healthy car, so
+# the true charge replaces the displayed one only once it has moved more than
+# this from the value that went with it: swapping on every read would make
+# the battery level flap.
+_CHARGE_STEP = 2.0
+
 _DOORS = (
     ("Row1.DriverSide", "FRONT_LEFT"),
     ("Row1.PassengerSide", "FRONT_RIGHT"),
@@ -239,6 +256,165 @@ def _number(value: Any) -> float | None:
         return None
 
 
+_NOT_CHARGING = (
+    "NOTCONNECTED",
+    "PAUSED",
+    "FULLYCHARGED",
+    "WAITINGTOCHARGE",
+    "NOTCHARGING",
+    "FAULT",
+)
+
+
+def _says(name: str, value: Any) -> tuple[bool | None, bool | None]:
+    """What one charging signal says: (plugged in, charging), None for neither."""
+    word = _text(value).upper()
+    if name == _CHARGING_STATUS:
+        method = _METHOD_BY_CHARGING_STATUS.get(word)
+        plugged = None if method is None else method == "WIRED"
+        if word == "CHARGING":
+            return plugged, True
+        return plugged, False if word in _NOT_CHARGING else None
+    if name == _CHARGING_METHOD:
+        if word == "NOTCONNECTED":
+            return False, False
+        return (True if word in ("WIRED", "WIRELESS") else None), None
+    if name == _IS_CHARGING:
+        if word == "TRUE":
+            return True, True
+        return None, False if word == "FALSE" else None
+    if word == "TRUE":
+        return True, None
+    return (False, False) if word == "FALSE" else (None, None)
+
+
+def _disagree(first: bool | None, second: bool | None) -> bool:
+    return first is not None and second is not None and first != second
+
+
+def outranked_readings(held: Mapping[str, Mapping[str, Any]]) -> set[str]:
+    """The held readings a newer one contradicts.
+
+    ``held`` is name -> {"value", "time", ...}. REST's EV endpoint and the
+    stream say the same things under different names, so keeping the newest
+    per name is not enough: a streamed "CHARGING" status, which REST never
+    sends, would hide every later REST "not charging" for good. A reading
+    without a time is neither outranked nor outranks, two of the same time
+    are both kept, and one that says nothing outranks nothing. A charging
+    status that says nothing gives way to a newer flag that does: it is the
+    one shown, so a streamed "UNKNOWN" would hide every read after it.
+    """
+    times: dict[str, Any] = {name: entry.get("time") for name, entry in held.items()}
+
+    def newer(first: str, second: str) -> bool:
+        a, b = times.get(first), times.get(second)
+        return a is not None and b is not None and a > b
+
+    said = _charging_said(held)
+    outranked: set[str] = set()
+    for name, (plugged, charging) in said.items():
+        for other, (other_plugged, other_charging) in said.items():
+            if newer(other, name) and (
+                _disagree(plugged, other_plugged)
+                or _disagree(charging, other_charging)
+                or (
+                    name in _PLUG_NAMES
+                    and other in _PLUG_NAMES
+                    and other_plugged is not None
+                )
+                # A FAULT says nothing about the plug, and must not outlive
+                # the cable.
+                or (
+                    name == _CHARGING_STATUS
+                    and other_plugged is False
+                    and _text(held[name].get("value")).upper() != "NOTCONNECTED"
+                )
+                or (
+                    name == _CHARGING_STATUS
+                    and (plugged, charging) == (None, None)
+                    and other_charging is not None
+                )
+            ):
+                outranked.add(name)
+
+    charge: Any = held.get(CHARGE_CURRENT, {}).get("value")
+    shown = held.get(CHARGE_DISPLAYED)
+    if (
+        shown is not None
+        and newer(CHARGE_CURRENT, CHARGE_DISPLAYED)
+        and usable_battery(CHARGE_CURRENT, charge)
+        and usable_battery(CHARGE_CURRENT, shown.get("beside"))
+    ):
+        apart = abs(float(charge) - float(shown["beside"]))
+        if apart > _CHARGE_STEP:
+            outranked.add(CHARGE_DISPLAYED)
+    return outranked
+
+
+def _charging_said(
+    held: Mapping[str, Mapping[str, Any]],
+) -> dict[str, tuple[bool | None, bool | None]]:
+    names = (_CHARGING_STATUS, _CHARGING_METHOD, _IS_CHARGING, *_PLUG_NAMES)
+    return {n: _says(n, e.get("value")) for n, e in held.items() if n in names}
+
+
+def current_values(held: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """The held signals' values, as the newest readings have it.
+
+    A contradicted flag takes the newest answer given, rather than leaving its
+    entity unknown; anything else contradicted is left out.
+    """
+    outranked = outranked_readings(held)
+    said = _charging_said(held)
+    values = {name: entry.get("value") for name, entry in held.items()}
+
+    def latest(which: int) -> bool | None:
+        """The newest (plugged in, charging)[which] that any reading gave."""
+        facts: list[tuple[Any, bool | None]] = [
+            (held[name].get("time"), fact[which])
+            for name, fact in said.items()
+            if fact[which] is not None and held[name].get("time") is not None
+        ]
+        if not facts:
+            return None
+        last = max(when for when, _ in facts)
+        return all(fact for when, fact in facts if when == last)
+
+    # Of the plug's two names the older one, or one saying nothing beside one
+    # that does, simply goes: both fill the same key, and order would decide.
+    plugs = [name for name in _PLUG_NAMES if name in held]
+    spoken = [name for name in plugs if said[name][0] is not None]
+    for name in plugs:
+        newer_name = any(
+            other != name
+            and held[other].get("time") is not None
+            and held[name].get("time") is not None
+            and held[other]["time"] > held[name]["time"]
+            for other in spoken
+        )
+        if newer_name or (spoken and name not in spoken):
+            del values[name]
+    for name in outranked:
+        if name not in values:
+            continue
+        if name in _PLUG_NAMES:
+            values[name] = latest(0)
+        elif name == _IS_CHARGING:
+            values[name] = latest(1)
+        else:
+            del values[name]
+    # The method and the status are rebuilt from the plug flag where they are
+    # left out (_charging_in_socket_terms), so there has to be one. An I-Pace
+    # reports nothing about its plug but the status (#61).
+    if outranked & {_CHARGING_STATUS, _CHARGING_METHOD} and not any(
+        name in values and said[name][0] is not None for name in _PLUG_NAMES
+    ):
+        plugged = latest(0)
+        if plugged is not None:
+            values[_PLUG_NAMES[1]] = plugged
+    return values
+
+
 def to_status(signals: Mapping[str, Any], reported: str | None) -> dict[str, str]:
     """Socket-shaped status from Data Hub signals.
 
@@ -271,6 +447,10 @@ def to_status(signals: Mapping[str, Any], reported: str | None) -> dict[str, str
         status["EV_RANGE_ON_BATTERY_KM"] = str(int(range_km))
         status["EV_RANGE_ON_BATTERY_MILES"] = str(round(range_km / KM_PER_MILE))
 
+    # The stream sends its booleans as text, in either case.
+    for flag in ("EV_IS_CHARGING", "EV_IS_PLUGGED_IN"):
+        if flag in status:
+            status[flag] = status[flag].upper()
     _charging_in_socket_terms(status)
 
     if reported:
@@ -351,13 +531,10 @@ def usable_battery(name: str, value: Any) -> bool:
     counted as the battery streaming, and the reads that had the real figure
     went hourly.
     """
-    if ".StateOfCharge." in name:
+    if name in (CHARGE_DISPLAYED, CHARGE_CURRENT):
         number = _number(value)
         return number is not None and 0 <= number <= 100
-    word = _text(value).upper()
-    if name.endswith(".IsCharging"):
-        return word in ("TRUE", "FALSE")
-    return word == "FAULT" or word in _METHOD_BY_CHARGING_STATUS
+    return _says(name, value) != (None, None)
 
 
 def to_position(body: Mapping[str, Any]) -> dict[str, Any] | None:

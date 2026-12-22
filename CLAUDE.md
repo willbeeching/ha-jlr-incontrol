@@ -222,18 +222,42 @@ the user-facing detail; what matters when changing the code:
   fallback layout for an account that refuses the topic.
   The stream delivers while a car is driven, about 16 seconds behind the car's
   own report time (measured on two cars, November 2026).
-  The stream has one topic per data category, JLR's catalog files every
+  The stream has one topic per data category, and JLR's catalog files every
   `TractionBattery` signal under `ev` (an owner read it from `/v1/categories`,
-  #74), and the link subscribes only to `status` and `position`, so a plug-in's
-  charge comes from the EV endpoint. While any permitted car's shown charge and
+  #74). From 3.0.2 the link asks for `ev` too, for cars whose EV endpoint has
+  answered; delivery on it has not yet been seen on a real car. The layouts go
+  status+position+ev, status+position, status+ev, status, then the wildcards:
+  a refused filter drops the whole connection, and a refused `ev` must not cost
+  position. The layout that works is kept by what it is without `ev`, so a car
+  whose EV endpoint answers later gets it next session; a refused `ev` is left
+  out for 24 hours (`_ev_topic_due`). A broker may instead refuse one filter in
+  its SUBACK and stay connected (`on_refused`); that is only dropped from the
+  topics diagnostics lists, with no retry. The stream waits for the first status
+  read, failed or not, to know which cars to ask for. Messages on `ev` never
+  count in `stats["fresh"]`, which is judged on a report time kept without them
+  (`_status_reports`): a report split across topics, `ev` first, otherwise left
+  its status "no newer". The stream token's `categories` claim is only
+  reported in diagnostics (`stream_categories`): nobody has documented it, so
+  do not gate on it.
+  REST and the stream name charging differently, so the newer reading wins
+  across names (`vss.current_values`): a charging signal is outranked when a
+  strictly newer one disagrees about plugged or charging (the plug flag and
+  `IsCharging` then take the newer answer rather than vanishing, which left the
+  entities unknown; the status and method are rebuilt from it), and the displayed
+  charge gives way to the true one only when that is newer and more than 2
+  points from the value that went with it (`beside`), which keeps the level
+  from flapping between the two.
+  While any permitted car's shown charge and
   charging signals (`_BATTERY_PAIRS`) have not each arrived on the stream as a
   reading newer than the one held, the status loop stays at the 15-minute rate
-  however fresh the stream looks (`_battery_awaits_stream`, #74). A REST read
+  however fresh the stream looks (`_battery_awaits_stream`, #74); a streamed
+  reading a newer REST one has outranked counts as not arrived. A REST read
   that brings a different, newer value takes that signal's credit back, and the
   interval is worked out after each read so that the same pass acts on it.
   Only a reading that says something counts (`vss.usable_battery`: a charge of
-  0 to 100, a charging flag or status), for credit and for which signal of a
-  pair is the one shown: a null charge once put polling on the hourly rate. Any
+  0 to 100, a charging flag or status), for credit, for which signal of a pair
+  is the one shown, and for outranking another: a null charge once put polling
+  on the hourly rate. Any
   `TractionBattery` signal once counted, and a lone range or a rejected stale
   charge put polling on the hourly rate for good.
 - The stream's messages are not the documented `{name, value, timestamp}`:

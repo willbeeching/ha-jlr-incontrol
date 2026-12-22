@@ -76,14 +76,20 @@ not a value it understands`. That line is what to paste into an issue.
 
 ## "Battery level on a plug-in only updates every hour"
 
-On a plug-in (a Range Rover Sport PHEV was the first noticed) the stream can deliver doors,
+On a plug-in (a Range Rover Sport PHEV was the first noticed) the stream could deliver doors,
 tyres and fuel but not the traction battery: the stream has one topic per data category, JLR file
-every traction battery signal under `ev`, and the integration subscribes only to `status` and
-`position`. The charge then comes from JLR's EV endpoint. Before 3.0.2 the link read that hourly
-once the stream looked healthy, so the charge could be an hour old while charging. It now keeps
-reading every 15 minutes for any car whose charge and charging state have not both arrived on the
-stream, with a value that says something (diagnostics show `battery_streamed` per car). To read
-sooner, press **Refresh**, or press it from an automation; it is limited to once a minute.
+every traction battery signal under `ev`, and the integration subscribed only to `status` and
+`position`. The charge then came from JLR's EV endpoint, which before 3.0.2 was read hourly once
+the stream looked healthy, so the charge could be an hour old while charging.
+
+From 3.0.2 the integration also subscribes to `ev` for cars whose EV endpoint answers. Delivery
+on that topic has not yet been seen on a real car. Until a car's charge and charging state have
+both arrived on the stream, with a value that says something, it is read every 15 minutes.
+Diagnostics show `battery_streamed` per car, and `topics` shows whether `ev` is subscribed. If `battery_streamed` is still false after
+the car has been charging, check at [data.jlr.com](https://data.jlr.com) that the EV (traction
+battery) signals are selected for the stream: JLR's guide says the broker sends only the signals
+selected there. To read sooner, press **Refresh**, or press it from an automation; it is limited
+to once a minute.
 
 ## "Total range jumps between two values"
 

@@ -2884,3 +2884,395 @@ class TestJourneys:
         assert hub.datahub.calls.count("journeys 0") == 1
         assert link.journey_access[KEPT].startswith("refused")
         assert not link._journeys_after_fix
+
+
+BATTERY = "Vehicle.Powertrain.TractionBattery."
+EV_TOPIC = f"account/acct-1/vehicles/{KEPT}/ev"
+
+
+def ev_answer(when: str, charge: float = 66, **charging: bool) -> dict[str, Any]:
+    """What the EV endpoint answers, with made-up readings."""
+    battery = {"StateOfCharge": {"Current": charge}, "Charging": charging}
+    return {
+        "timestamp": f"2026-11-07T{when}:00Z",
+        "Vehicle": {"Powertrain": {"TractionBattery": battery}},
+    }
+
+
+def filters(vin: str, *categories: str) -> list[str]:
+    return [f"account/acct-1/vehicles/{vin}/{c}" for c in categories]
+
+
+REFUSED: tuple[list[tuple[str, bytes]], Any] = ([], MqttDropped(SUBSCRIPTION_STAGE))
+
+
+class TestTheBatteryTopic:
+    """JLR file every TractionBattery signal under "ev" (#74)."""
+
+    async def _plug_in(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> DataHubLink:
+        link, _ = bare_link(hass, entry, 1)
+        hub.datahub.ev_result = ev_answer("09:00")
+        await link._async_read_status()
+        return link
+
+    async def test_only_a_car_with_a_battery_is_asked_for_it(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link, _ = bare_link(hass, linked, 1)
+        hub.datahub.tokens.vehicles = [KEPT, SOLD]
+        hub.datahub.ev_result = [ev_answer("09:00"), DataHubForbidden("no ev")]
+        await link._async_read_status()
+        broker.sessions.append(([], "time limit"))
+        await link._async_stream_once()
+        assert broker.calls[0]["topics"] == [
+            *filters(KEPT, "status", "position", "ev"),
+            *filters(SOLD, "status", "position"),
+        ]
+        cars = link.diagnostics()["vehicles"]
+        assert [car["topics"] for car in cars.values()] == [
+            ["ev", "position", "status"],
+            ["position", "status"],
+        ]
+
+    async def test_a_refused_ev_topic_is_left_out_for_a_day(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        clock: Any,
+    ) -> None:
+        link = await self._plug_in(hass, linked, hub)
+        time_passes = clock(link)
+        broker.sessions += [REFUSED, ([], "time limit"), ([], "time limit")]
+        await link._async_stream_once()
+        # Position is kept: without "ev" comes before without position.
+        assert broker.calls[1]["topics"] == filters(KEPT, "status", "position")
+        await link._async_stream_once()
+        assert broker.calls[2]["topics"] == filters(KEPT, "status", "position")
+        time_passes.now += datahub_link.EV_REFUSED_RETRY + 1
+        broker.sessions += [REFUSED, ([], "time limit")]
+        await link._async_stream_once()
+        assert broker.calls[3]["topics"] == filters(KEPT, "status", "position", "ev")
+        assert broker.calls[4]["topics"] == filters(KEPT, "status", "position")
+        assert link.diagnostics()["topics"] == "each car, status and position"
+
+    async def test_position_refused_keeps_the_battery(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link = await self._plug_in(hass, linked, hub)
+        broker.sessions += [REFUSED, REFUSED, ([], "time limit"), ([], "time limit")]
+        await link._async_stream_once()
+        await link._async_stream_once()
+        assert [c["topics"] for c in broker.calls] == [
+            filters(KEPT, "status", "position", "ev"),
+            filters(KEPT, "status", "position"),
+            filters(KEPT, "status", "ev"),
+            filters(KEPT, "status", "ev"),
+        ]
+        assert link.diagnostics()["topics"] == "each car, status and EV"
+
+    async def test_an_ev_endpoint_that_answers_later_is_added_next_session(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link, _ = bare_link(hass, linked, 1)
+        broker.sessions += [([], "time limit"), ([], "time limit")]
+        await link._async_stream_once()
+        hub.datahub.ev_result = ev_answer("09:00")
+        await link._async_read_status()
+        await link._async_stream_once()
+        assert [c["topics"] for c in broker.calls] == [
+            filters(KEPT, "status", "position"),
+            filters(KEPT, "status", "position", "ev"),
+        ]
+
+    async def test_a_battery_message_moves_the_charge_but_is_not_fresh(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        seen: list[dict[str, str]] = []
+        link = DataHubLink(hass, linked, on_status=lambda _, s, _t: seen.append(s))
+        hub.datahub.ev_result = ev_answer("09:00")
+        await link._async_read_status()
+        charge = f"{BATTERY}StateOfCharge.Current"
+        link._on_message(EV_TOPIC, message(charge, "2026-11-07T10:00:00Z", 71))
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "71"
+        assert link.stats["fresh"] == 0
+
+    async def test_a_status_sent_with_the_battery_is_still_fresh(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # One report split across topics, the battery's arriving first.
+        link = await self._plug_in(hass, linked, hub)
+        charge = f"{BATTERY}StateOfCharge.Current"
+        fuel = "Vehicle.Powertrain.FuelSystem.RelativeLevel"
+        link._on_message(EV_TOPIC, message(charge, "2026-11-07T10:00:00Z", 71))
+        assert link.stats["fresh"] == 0
+        link._on_message(TOPIC, message(fuel, "2026-11-07T10:00:00Z", 41))
+        assert link.stats["fresh"] == 1
+
+    async def test_a_filter_refused_on_its_own_is_not_listed(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        async def refuses_ev(**kwargs: Any) -> str:
+            kwargs["on_subscribed"]()
+            kwargs["on_refused"]([t for t in kwargs["topics"] if t.endswith("/ev")])
+            return "time limit"
+
+        monkeypatch.setattr(datahub_link, "run_session", refuses_ev)
+        link = await self._plug_in(hass, linked, hub)
+        caplog.set_level(logging.DEBUG, logger=datahub_link.__name__)
+        await link._async_stream_once()
+        (car,) = link.diagnostics()["vehicles"].values()
+        assert car["topics"] == ["position", "status"]
+        assert "Data Hub stream refused: ev" in caplog.messages
+
+    async def test_diagnostics_name_categories_and_no_identifiers(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link = await self._plug_in(hass, linked, hub)
+        (car,) = link.diagnostics()["vehicles"].values()
+        assert car["topics"] == []
+        hub.datahub.stream_result.categories = ["status", "ev"]
+        broker.sessions.append(([], "time limit"))
+        await link._async_stream_once()
+        dumped = scrub(link.diagnostics())
+        assert dumped["stream_categories"] == ["status", "ev"]
+        (car,) = dumped["vehicles"].values()
+        assert car["topics"] == ["ev", "position", "status"]
+        text = json.dumps(dumped, default=str)
+        assert KEPT not in text
+        assert "acct-1" not in text
+
+
+class TestTheStreamWaitsForTheFirstRead:
+    """The first read is what says which cars to ask for battery data."""
+
+    async def _settle(self) -> None:
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    async def test_it_subscribes_once_the_read_has_said(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link = DataHubLink(hass, linked)
+        released = asyncio.Event()
+        read = hub.datahub.async_status
+
+        async def slow(vin: str, token: str) -> Any:
+            await released.wait()
+            return await read(vin, token)
+
+        hub.datahub.async_status = slow
+        hub.datahub.ev_result = ev_answer("09:00")
+        link.async_start()
+        await self._settle()
+        assert broker.calls == []
+        released.set()
+        await self._settle()
+        assert broker.calls[0]["topics"] == filters(KEPT, "status", "position", "ev")
+        await link.async_stop()
+
+    @pytest.mark.parametrize(
+        "failure", [DataHubError("down"), RuntimeError("bug")], ids=["jlr", "ours"]
+    )
+    async def test_a_read_that_fails_does_not_hold_it(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        failure: Exception,
+    ) -> None:
+        link = DataHubLink(hass, linked)
+        hub.datahub.status_result = failure
+        link.async_start()
+        await self._settle()
+        assert broker.calls
+        await link.async_stop()
+
+    async def test_a_link_signed_out_by_the_read_still_stops(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link = DataHubLink(hass, linked)
+        hub.datahub.refresh_result = DataHubAuthError("invalid_grant")
+        link.async_start()
+        await self._settle()
+        async with asyncio.timeout(1):
+            await link.async_stop()
+        assert link.signed_out
+        assert broker.calls == []
+
+
+class TestTheNewerReadingWins:
+    """REST's EV endpoint and the stream name the same things differently."""
+
+    STATUS = f"{BATTERY}Charging.Status"
+
+    async def _after(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        streamed: str,
+        **later: bool,
+    ) -> dict[str, str]:
+        """A status streamed at 10:00, then the EV endpoint read at 10:15."""
+        seen: list[dict[str, str]] = []
+        link = DataHubLink(hass, entry, on_status=lambda _, s, _t: seen.append(s))
+        hub.datahub.ev_result = ev_answer("09:00")
+        await link._async_read_status()
+        link._on_message(
+            EV_TOPIC, message(self.STATUS, "2026-11-07T10:00:00Z", streamed)
+        )
+        hub.datahub.ev_result = ev_answer("10:15", **later)
+        await link._async_read_status()
+        return seen[-1]
+
+    @pytest.mark.parametrize(
+        ("streamed", "later", "status", "method"),
+        [
+            (
+                "CHARGING",
+                {"IsCharging": False, "IsPlugConnected": True},
+                "NOTCHARGING",
+                "WIRED",
+            ),
+            (
+                "CHARGING",
+                {"IsCharging": False, "IsPlugConnected": False},
+                "NOTCONNECTED",
+                "NOTCONNECTED",
+            ),
+            ("CHARGING", {"IsCharging": False}, "NOTCHARGING", "WIRED"),
+            ("PAUSED", {"IsCharging": False}, "PAUSED", "WIRED"),
+            ("FULLYCHARGED", {"IsCharging": True}, "CHARGING", "WIRED"),
+            ("FAULT", {"IsPlugConnected": False}, "NOTCONNECTED", "NOTCONNECTED"),
+            ("UNKNOWN", {"IsCharging": True}, "CHARGING", "WIRED"),
+        ],
+    )
+    async def test_a_streamed_status_gives_way_to_a_newer_read(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        streamed: str,
+        later: dict[str, bool],
+        status: str,
+        method: str,
+    ) -> None:
+        result = await self._after(hass, linked, hub, streamed, **later)
+        assert result["EV_CHARGING_STATUS"] == status
+        assert result["EV_CHARGING_METHOD"] == method
+
+    @pytest.mark.parametrize(
+        ("plugged", "charging", "status", "method"),
+        [
+            ("true", "false", "NOTCHARGING", "WIRED"),
+            ("True", "true", "CHARGING", "WIRED"),
+            ("false", "false", "NOTCONNECTED", "NOTCONNECTED"),
+        ],
+    )
+    async def test_streamed_booleans_in_text_are_understood(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        plugged: str,
+        charging: str,
+        status: str,
+        method: str,
+    ) -> None:
+        seen: list[dict[str, str]] = []
+        link = DataHubLink(hass, linked, on_status=lambda _, s, _t: seen.append(s))
+        hub.datahub.ev_result = ev_answer("09:00")
+        await link._async_read_status()
+        for name, value in (("IsPlugConnected", plugged), ("IsCharging", charging)):
+            signal = f"{BATTERY}Charging.{name}"
+            link._on_message(EV_TOPIC, message(signal, "2026-11-07T10:00:00Z", value))
+        assert seen[-1]["EV_CHARGING_STATUS"] == status
+        assert seen[-1]["EV_CHARGING_METHOD"] == method
+        assert seen[-1]["EV_IS_PLUGGED_IN"] == plugged.upper()
+        assert seen[-1]["EV_IS_CHARGING"] == charging.upper()
+
+    async def test_a_newer_stream_beats_the_read(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        seen: list[dict[str, str]] = []
+        link = DataHubLink(hass, linked, on_status=lambda _, s, _t: seen.append(s))
+        hub.datahub.ev_result = ev_answer(
+            "09:00", IsCharging=True, IsPlugConnected=True
+        )
+        await link._async_read_status()
+        link._on_message(
+            EV_TOPIC, message(self.STATUS, "2026-11-07T10:00:00Z", "NOTCONNECTED")
+        )
+        assert seen[-1]["EV_CHARGING_STATUS"] == "NOTCONNECTED"
+        assert seen[-1]["EV_CHARGING_METHOD"] == "NOTCONNECTED"
+        # Both flags take the newer answer: off, not unknown.
+        assert seen[-1]["EV_IS_PLUGGED_IN"] == "FALSE"
+        assert seen[-1]["EV_IS_CHARGING"] == "FALSE"
+        # The same read again, older than the stream, changes nothing.
+        await link._async_read_status()
+        assert seen[-1]["EV_CHARGING_STATUS"] == "NOTCONNECTED"
+
+    async def test_the_displayed_charge_holds_until_the_true_one_moves(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        seen: list[dict[str, str]] = []
+        link, pause = bare_link(hass, linked, 1)
+        link._on_status = lambda _, s, _t: seen.append(s)
+
+        async def wait() -> float:
+            pause.waits.clear()
+            await run_status(link)
+            return pause.waits[0]
+
+        def stream(name: str, when: str, value: Any, category: str = "ev") -> None:
+            topic = f"account/acct-1/vehicles/{KEPT}/{category}"
+            link._on_message(topic, message(name, f"2026-11-07T{when}:00Z", value))
+
+        shown = f"{BATTERY}StateOfCharge.Displayed"
+        fuel = "Vehicle.Powertrain.FuelSystem.RelativeLevel"
+        hub.datahub.ev_result = ev_answer("10:00", 66, IsCharging=True)
+        await run_status(link)
+        stream(fuel, "10:01", 41, "status")
+        stream(shown, "10:05", 70)
+        stream(shown, "10:06", 70)
+        stream(f"{BATTERY}Charging.IsCharging", "10:06", True)
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "70"
+
+        hub.datahub.ev_result = ev_answer("10:15", 67, IsCharging=True)
+        assert await wait() == datahub_link.STATUS_INTERVAL
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "70"
+
+        hub.datahub.ev_result = ev_answer("10:30", 80, IsCharging=True)
+        await wait()
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "80"
+        assert await wait() == datahub_link.STATUS_INTERVAL_UNPROVEN
+        # Redelivered on a reconnect, the old figure is still the old one.
+        stream(shown, "10:06", 70)
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "80"
+
+        stream(shown, "10:31", 83)
+        assert seen[-1]["EV_STATE_OF_CHARGE"] == "83"
+        assert await wait() == datahub_link.STATUS_INTERVAL
+
+    async def test_a_displayed_charge_sent_with_the_true_one_pairs_with_it(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        link = DataHubLink(hass, linked)
+        shown = f"{BATTERY}StateOfCharge.Displayed"
+        current = f"{BATTERY}StateOfCharge.Current"
+        link._on_message(EV_TOPIC, message(shown, "2026-11-07T10:00:00Z", 70))
+        assert "beside" not in link.signals[KEPT][shown]
+        link._on_message(EV_TOPIC, message(current, "2026-11-07T10:00:30Z", 66))
+        assert link.signals[KEPT][shown]["beside"] == 66
+        link._on_message(EV_TOPIC, message(current, "2026-11-07T11:00:00Z", 80))
+        assert link.signals[KEPT][shown]["beside"] == 66
