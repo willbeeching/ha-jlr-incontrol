@@ -310,8 +310,8 @@ the user-facing detail; what matters when changing the code:
   stamped in the same clock second. Over ten days of two cars a REST read after
   a streamed report never brought a newer time for it but once, by a second;
   that one is left for the next, because taking anything close as a match mixed
-  up two reports. A known unit takes two reports running to change. Until one is
-  had, REST's figure is shown. It is judged from the figures of the last three
+  up two reports. A known unit takes two reports running to change, and is not
+  known in between. While it is not, REST's figure is shown. It is judged from the figures of the last three
   days by the car's own times, never from what came last or what was thought
   before, so no order of arrival changes it; keep it that way, and keep the
   tests that try every order. A figure that would be REST's own in the other

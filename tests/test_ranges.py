@@ -98,13 +98,14 @@ class TestTheUnit:
         log = log_of(("sent", 0, 610), ("read", 0, 610))
         log.streamed(at(60), 373)
         log.read(at(60), 600)
-        assert log.in_miles is False
+        assert log.in_miles is None
         # One that agrees with what was known starts the count again.
         log.streamed(at(120), 590)
         log.read(at(120), 590)
+        assert log.in_miles is False
         log.streamed(at(180), 355)
         log.read(at(180), 571)
-        assert log.in_miles is False
+        assert log.in_miles is None
         log.streamed(at(240), 342)
         log.read(at(240), 550)
         assert log.in_miles is True
@@ -126,6 +127,21 @@ class TestTheUnit:
         self, events: tuple[Event, ...], waiting: bool
     ) -> None:
         assert log_of(*events).waiting is waiting
+
+    @pytest.mark.parametrize(
+        ("was", "sent", "read", "then"),
+        # 355 is 571.3 km in miles, and was shown as 355; 350 km was 563.3.
+        [((610, 610), 373, 600, 355), ((379, 610), 600, 600, 350)],
+    )
+    def test_between_the_two_rest_is_shown(
+        self, was: tuple[float, float], sent: float, read: float, then: float
+    ) -> None:
+        log = log_of(("sent", 0, was[0]), ("read", 0, was[1]))
+        log.streamed(at(60), sent)
+        log.read(at(60), read)
+        log.streamed(at(90), then)
+        assert log.shown() == (read, at(60))
+        assert log.waiting
 
     def test_a_distance_too_short_to_tell_says_nothing(self) -> None:
         assert log_of(("sent", 0, 4), ("read", 0, 5)).in_miles is None
@@ -253,6 +269,31 @@ def test_no_figure_is_ever_shown_in_the_wrong_unit(in_miles: bool) -> None:
             late.clear()
         settled += log.in_miles is in_miles
     assert settled == 200
+
+
+@pytest.mark.parametrize("in_miles", [True, False])
+def test_a_car_that_changes_unit_is_right_from_the_first_report_of_it(
+    in_miles: bool,
+) -> None:
+    changed = 0
+    for seed in range(200):
+        log, rng = RangeLog(), random.Random(seed)
+        for event, _ in drive(rng, in_miles, 25):
+            (log.read if event[0] == "read" else log.streamed)(at(event[1]), event[2])
+            start = event[1]
+        said = False
+        true: dict[datetime, float] = {}
+        for (kind, minutes, figure), km in drive(rng, not in_miles, 60):
+            when = at(start + 60 + minutes)
+            true[when] = km
+            (log.read if kind == "read" else log.streamed)(when, figure)
+            both = when in log._sent and when in log._read
+            said = said or (both and km > 20)
+            now = log.shown()
+            if said and now is not None and now[1] in true:
+                assert now[0] == pytest.approx(true[now[1]], abs=1.4)
+        changed += log.in_miles is not in_miles and log.in_miles is not None
+    assert changed == 200
 
 
 def test_any_figures_at_all_end_the_same_in_any_order() -> None:

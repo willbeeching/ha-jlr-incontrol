@@ -88,7 +88,8 @@ class RangeLog:
         One report is one clock second: the stream's stamps may have lost their
         milliseconds. Those a second or more apart may be two, and taken as one
         they matched the first report's figure with the second's. A unit once
-        known takes two reports running to change. And it is worked out afresh
+        known takes two reports running to change, and after the first of them
+        is not known, until the next says which. And it is worked out afresh
         each time, so nothing outlasts the figures it came from.
         """
         sent, read = _by_second(self._sent), _by_second(self._read)
@@ -104,7 +105,7 @@ class RangeLog:
             if unit is None or last is as_miles:
                 unit = as_miles
             last = as_miles
-        return unit
+        return unit if last is unit else None
 
     def shown(self) -> tuple[float, datetime] | None:
         """The figure to show in km, and its time. None with nothing to show.
