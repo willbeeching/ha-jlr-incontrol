@@ -1389,14 +1389,14 @@ class TestStreamedRanges:
     async def test_a_unit_settled_late_corrects_what_is_on_show(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
-        # The read is of the same report but stamped a second before it, so it
+        # The read is of the same report but stamped a moment before it, so it
         # does not replace what was streamed.
         link, shown = await self._link(hass, linked, hub)
-        self._stream(link, "10:00:01", 379, 50)
+        self._stream(link, "10:00:00.500", 379, 50)
         self._answers(hub, "10:00:00", 610, 80)
         await link._async_read_status()
         assert shown() == ("609.9", "80")
-        assert link.signals[KEPT][self.TOTAL]["time"].second == 1
+        assert link.signals[KEPT][self.TOTAL]["time"].microsecond
 
     async def test_a_range_alone_counts_as_the_stream_delivering(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles

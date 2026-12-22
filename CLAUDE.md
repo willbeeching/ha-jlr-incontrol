@@ -307,13 +307,16 @@ the user-facing detail; what matters when changing the code:
   the next read were each wrong somewhere in eight rounds of review, because a
   range can honestly fall by 38%, a tank can be filled, and the stream and REST
   each arrive late. `ranges.py` learns it only from one report that both have,
-  each the other's nearest and stamped within five seconds (over ten days of two cars, a REST read after a
-  streamed report never brought a newer time for it but once, by a second). Until one is had, REST's figure is
-  shown. It is judged from the figures held and the car's own times, never from
-  what came last, so no order of arrival changes it; keep it that way, and keep
-  the test that tries every order. A figure that would be REST's own in the
-  other unit is passed over until the next shared report, in case a car changes
-  unit as the odometer has. Service distances go through the same path.
+  stamped in the same clock second. Over ten days of two cars a REST read after
+  a streamed report never brought a newer time for it but once, by a second;
+  that one is left for the next, because taking anything close as a match mixed
+  up two reports. A known unit takes two reports running to change. Until one is
+  had, REST's figure is shown. It is judged from the figures of the last three
+  days by the car's own times, never from what came last or what was thought
+  before, so no order of arrival changes it; keep it that way, and keep the
+  tests that try every order. A figure that would be REST's own in the other
+  unit is passed over until the next shared report, in case a car changes unit
+  as the odometer has. Service distances go through the same path.
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;

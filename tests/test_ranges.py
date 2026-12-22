@@ -8,7 +8,7 @@ from itertools import permutations, product
 
 import pytest
 
-from custom_components.jlr_incontrol.ranges import KEEP, KM_PER_MILE, RangeLog
+from custom_components.jlr_incontrol.ranges import HELD_FOR, KM_PER_MILE, RangeLog
 
 START = datetime(2026, 11, 7, 9, tzinfo=UTC)
 # ("read" from REST or "sent" by the stream, minutes on, the figure)
@@ -46,11 +46,13 @@ class TestTheUnit:
         assert log.in_miles is in_miles
         assert not log.unsettled
 
-    @pytest.mark.parametrize(("seconds", "settled"), [(1, True), (5, True), (6, False)])
-    def test_the_same_report_is_one_stamped_alike(
-        self, seconds: int, settled: bool
+    @pytest.mark.parametrize(
+        ("seconds", "settled"), [(0, True), (0.8, True), (1, False), (5, False)]
+    )
+    def test_the_same_report_is_one_of_the_same_second(
+        self, seconds: float, settled: bool
     ) -> None:
-        # Seen a second apart once, in ten days of two cars.
+        # The stream's stamps may be whole seconds and REST's are not.
         for kinds in (("sent", "read"), ("read", "sent")):
             figures = {"sent": 379.0, "read": 610.0}
             log = log_of(
@@ -74,23 +76,38 @@ class TestTheUnit:
                 assert log.in_miles in (None, in_miles), order
                 assert shown(log) == pytest.approx(second, abs=0.1), order
 
-    def test_an_exact_match_overrules_a_near_one_had_before_it(self) -> None:
-        # 100 streamed a second before REST's 161, which is 100 miles. Then the
-        # rest of the two reports arrive.
+    def test_a_report_half_arrived_does_not_unsettle_a_known_unit(self) -> None:
+        # Known to send km. Then two reports a second apart, of which only the
+        # stream's first and REST's second have come: 4 km was shown as 6.4.
         second = 1 / 60
-        log = log_of(("sent", 0, 100), ("read", second, 161))
-        assert log.in_miles is True
-        log.streamed(at(second), 161)
-        assert log.in_miles is False
-        # Or arrive too short to tell, and it is not known after all.
-        log = log_of(("sent", 0, 100), ("read", second, 161), ("read", 0, 130))
+        for first, then in ((4, 6.4), (10, 16), (100, 161)):
+            log = log_of(("sent", 0, 300), ("read", 0, 300))
+            log.streamed(at(60), first)
+            log.read(at(60 + second), then)
+            assert log.in_miles is False
+            log.streamed(at(60 + 2 * second), first)
+            # As sent; or REST's, while it could be that one in miles.
+            as_sent, as_read = (first, at(60 + 2 * second)), (then, at(60 + second))
+            assert log.shown() == (as_sent if first == 4 else as_read)
+
+    def test_two_figures_in_one_second_say_nothing(self) -> None:
+        log = log_of(("sent", 0, 100), ("sent", 0.5 / 60, 161), ("read", 0, 161))
         assert log.in_miles is None
 
-    def test_as_near_before_as_after_and_disagreeing_says_nothing(self) -> None:
-        second = 1 / 60
-        log = log_of(("sent", 0, 100), ("sent", 2 * second, 161))
-        log.read(at(second), 161)
-        assert log.in_miles is None
+    def test_a_known_unit_takes_two_reports_running_to_change(self) -> None:
+        log = log_of(("sent", 0, 610), ("read", 0, 610))
+        log.streamed(at(60), 373)
+        log.read(at(60), 600)
+        assert log.in_miles is False
+        # One that agrees with what was known starts the count again.
+        log.streamed(at(120), 590)
+        log.read(at(120), 590)
+        log.streamed(at(180), 355)
+        log.read(at(180), 571)
+        assert log.in_miles is False
+        log.streamed(at(240), 342)
+        log.read(at(240), 550)
+        assert log.in_miles is True
 
     @pytest.mark.parametrize(
         ("events", "waiting"),
@@ -115,16 +132,6 @@ class TestTheUnit:
 
     def test_a_figure_that_is_neither_says_nothing(self) -> None:
         assert log_of(("sent", 0, 379), ("read", 0, 480)).in_miles is None
-
-    def test_the_newest_report_to_say_is_the_one_believed(self) -> None:
-        log = log_of(("sent", 0, 379), ("read", 0, 610))
-        log.streamed(at(60), 590)
-        log.read(at(60), 590)
-        assert log.in_miles is False
-        # And an older one that turns up after it changes nothing.
-        log.streamed(at(30), 373)
-        log.read(at(30), 600)
-        assert log.in_miles is False
 
 
 class TestWhatIsShown:
@@ -172,9 +179,10 @@ class TestWhatIsShown:
         assert log.in_miles is True
 
     def test_settled_late_the_figure_already_sent_is_put_right(self) -> None:
-        # REST's read is a second too old to replace it.
-        log = log_of(("read", 0, 100), ("sent", 60 + 1 / 60, 373), ("read", 60, 600))
-        assert log.shown() == (600.3, at(60 + 1 / 60))
+        # REST's stamp of it is a moment too old to replace it.
+        moment = 60 + 0.5 / 60
+        log = log_of(("read", 0, 100), ("sent", moment, 373), ("read", 60, 600))
+        assert log.shown() == (600.3, at(moment))
 
     def test_a_newer_read_stands_over_an_older_streamed_figure(self) -> None:
         log = log_of(*self.IN_MILES, ("sent", 30, 355), ("read", 40, 560))
@@ -270,10 +278,27 @@ def test_any_figures_at_all_end_the_same_in_any_order() -> None:
         assert len(ends) == 1, events
 
 
-def test_only_so_many_figures_are_held() -> None:
+def test_what_is_held_is_the_same_in_any_order() -> None:
+    """Including once there is more than is held for."""
+    rng = random.Random(2)
+    days = HELD_FOR.days * 24 * 60
+    for _ in range(300):
+        events: list[Event] = []
+        for _ in range(30):
+            minutes = rng.uniform(0, 2 * days)
+            km = rng.choice([4, 6.4, 100, 161, 373, 600])
+            sent = rng.choice([km, km / KM_PER_MILE])
+            events += [("sent", minutes, sent), ("read", minutes, km)]
+        rng.shuffle(events)
+        log, other = log_of(*events), log_of(*sorted(events, key=lambda e: e[1]))
+        assert (log._sent, log._read) == (other._sent, other._read)
+        assert (log.in_miles, log.shown()) == (other.in_miles, other.shown())
+
+
+def test_old_figures_are_let_go() -> None:
     log = log_of(("sent", 0, 379), ("read", 0, 610))
-    for minutes in range(1, 100):
-        log.streamed(at(minutes), 379)
-        log.read(at(minutes + 0.5), 610)
-    assert len(log._sent) == len(log._read) == KEEP
+    for hours in range(1, 24 * (HELD_FOR.days + 2)):
+        log.streamed(at(60 * hours), 379)
+        log.read(at(60 * hours), 610)
+    assert len(log._sent) == len(log._read) == 24 * HELD_FOR.days + 1
     assert log.in_miles is True

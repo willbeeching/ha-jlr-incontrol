@@ -17,16 +17,14 @@ what came last, so the order things arrive in makes no difference.
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections import defaultdict
+from datetime import datetime, timedelta
 
 KM_PER_MILE = 1.609344
-# The most seconds between two stamps of one report. Over ten days of two cars a
-# REST read brought a newer time for a report already streamed once, by a second.
-# Too little for anything to be driven, filled up or charged.
-SAME_REPORT = 5.0
-# Of each kind, the figures held. A handful of reports a drive is what cars
-# send, and REST is read at least hourly.
-KEEP = 16
+# How long a figure is held, by the car's own time and back from its newest
+# report: what is held is then the same whatever order it came in. REST is read
+# at least hourly, so a car that is used says its unit well within it.
+HELD_FOR = timedelta(days=3)
 
 
 def _near(first: float, second: float) -> bool:
@@ -39,14 +37,12 @@ def _same(figure: float, km: float) -> bool:
     return abs(figure - km) <= 2.5 + 0.005 * abs(km)
 
 
-def _nearest(when: datetime, others: dict[datetime, float]) -> list[datetime]:
-    """Of the others' reports, the nearest in time if it can be the same one.
-
-    Two when they are as near before as after it.
-    """
-    gaps = {other: abs((other - when).total_seconds()) for other in others}
-    least = min(gaps.values(), default=SAME_REPORT + 1)
-    return [o for o, gap in gaps.items() if gap == least <= SAME_REPORT]
+def _by_second(held: dict[datetime, float]) -> dict[datetime, set[float]]:
+    """The figures of each clock second."""
+    seconds = defaultdict(set)
+    for when, figure in held.items():
+        seconds[when.replace(microsecond=0)].add(figure)
+    return seconds
 
 
 class RangeLog:
@@ -55,10 +51,8 @@ class RangeLog:
     def __init__(self) -> None:
         self._sent: dict[datetime, float] = {}
         self._read: dict[datetime, float] = {}
-        # Whether the stream sends miles, None until it is known, and what was
-        # known when the figures held first had to make room.
+        # Whether the stream sends miles, None until it is known.
         self.in_miles: bool | None = None
-        self._remembered: bool | None = None
 
     @property
     def unsettled(self) -> bool:
@@ -83,33 +77,34 @@ class RangeLog:
 
     def _add(self, held: dict[datetime, float], when: datetime, figure: float) -> None:
         held[when] = figure
-        if len(held) > KEEP:
-            self._remembered = self.in_miles
-            del held[min(held)]
+        since = max((*self._sent, *self._read)) - HELD_FOR
+        self._sent = {at: x for at, x in self._sent.items() if at >= since}
+        self._read = {at: x for at, x in self._read.items() if at >= since}
         self.in_miles = self._unit()
 
     def _unit(self) -> bool | None:
-        """The unit, from the newest report both have that tells.
+        """The unit, from the reports both have, oldest first.
 
-        Each figure is compared only with the other side's nearest in time, and
-        only if it is that one's nearest too. Any two within the few seconds
-        were once compared, and of two reports close together the first figure
-        was matched with the second. Worked out afresh each time: what looked
-        like a pair may not be one once the rest have arrived.
+        One report is one clock second: the stream's stamps may have lost their
+        milliseconds. Those a second or more apart may be two, and taken as one
+        they matched the first report's figure with the second's. A unit once
+        known takes two reports running to change. And it is worked out afresh
+        each time, so nothing outlasts the figures it came from.
         """
-        for at in sorted(self._read, reverse=True):
-            said = set()
-            for when in _nearest(at, self._sent):
-                if at not in _nearest(when, self._read):
-                    continue
-                figure, km = self._sent[when], self._read[at]
-                said.add((_same(figure, km), _same(figure * KM_PER_MILE, km)))
-            # Not both, too short to tell, nor neither, not one reading at all.
-            if said == {(False, True)}:
-                return True
-            if said == {(True, False)}:
-                return False
-        return self._remembered
+        sent, read = _by_second(self._sent), _by_second(self._read)
+        unit = last = None
+        for second in sorted(sent.keys() & read.keys()):
+            if len(sent[second]) > 1 or len(read[second]) > 1:
+                continue
+            (figure,), (km,) = sent[second], read[second]
+            as_km, as_miles = _same(figure, km), _same(figure * KM_PER_MILE, km)
+            # Both is too short to tell, and neither is not one reading at all.
+            if as_km == as_miles:
+                continue
+            if unit is None or last is as_miles:
+                unit = as_miles
+            last = as_miles
+        return unit
 
     def shown(self) -> tuple[float, datetime] | None:
         """The figure to show in km, and its time. None with nothing to show.
