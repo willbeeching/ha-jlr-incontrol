@@ -1423,6 +1423,11 @@ class TestStreamedRanges:
         self._answers(hub, "10:00:00", 610, 80)
         await link._async_read_status()
         assert link._range(KEPT, self.ELECTRIC).in_miles is True
+        # Known, and then sent what would be REST's own figure in km.
+        self._stream(link, "10:20:00", 379, 80)
+        link.stats["fresh"] = 1
+        assert link._range(KEPT, self.ELECTRIC).waiting
+        assert link._status_interval() == datahub_link.STATUS_INTERVAL_UNPROVEN
 
     @pytest.mark.parametrize("value", ["NaN", "1e400", "UNKNOWN", None])
     async def test_a_range_that_is_no_number_is_dropped(

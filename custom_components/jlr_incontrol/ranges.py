@@ -30,8 +30,23 @@ KEEP = 16
 
 
 def _near(first: float, second: float) -> bool:
-    """The same distance, allowing for each side's rounding."""
+    """About the same distance."""
     return abs(first - second) <= 3 + 0.03 * abs(second)
+
+
+def _same(figure: float, km: float) -> bool:
+    """One reading given twice, allowing only for how each side rounds it."""
+    return abs(figure - km) <= 2.5 + 0.005 * abs(km)
+
+
+def _nearest(when: datetime, others: dict[datetime, float]) -> list[datetime]:
+    """Of the others' reports, the nearest in time if it can be the same one.
+
+    Two when they are as near before as after it.
+    """
+    gaps = {other: abs((other - when).total_seconds()) for other in others}
+    least = min(gaps.values(), default=SAME_REPORT + 1)
+    return [o for o, gap in gaps.items() if gap == least <= SAME_REPORT]
 
 
 class RangeLog:
@@ -40,15 +55,23 @@ class RangeLog:
     def __init__(self) -> None:
         self._sent: dict[datetime, float] = {}
         self._read: dict[datetime, float] = {}
-        # Whether the stream sends miles, None until it is known, and the time
-        # of the report that said so.
+        # Whether the stream sends miles, None until it is known, and what was
+        # known when the figures held first had to make room.
         self.in_miles: bool | None = None
-        self._settled: datetime | None = None
+        self._remembered: bool | None = None
 
     @property
     def unsettled(self) -> bool:
         """Whether the stream sends this in a unit not known yet."""
         return bool(self._sent) and self.in_miles is None
+
+    @property
+    def waiting(self) -> bool:
+        """Whether something streamed waits on REST to be shown."""
+        if self.unsettled:
+            return True
+        now = self.shown()
+        return bool(self._sent) and (now is None or max(self._sent) > now[1])
 
     def streamed(self, when: datetime, figure: float) -> None:
         """A streamed figure, labelled km."""
@@ -60,23 +83,33 @@ class RangeLog:
 
     def _add(self, held: dict[datetime, float], when: datetime, figure: float) -> None:
         held[when] = figure
-        while len(held) > KEEP:
+        if len(held) > KEEP:
+            self._remembered = self.in_miles
             del held[min(held)]
-        self._settle()
+        self.in_miles = self._unit()
 
-    def _settle(self) -> None:
-        """The unit, from the newest report that both have and that tells."""
-        for at, km in self._read.items():
-            for when, figure in self._sent.items():
-                if abs((at - when).total_seconds()) > SAME_REPORT:
+    def _unit(self) -> bool | None:
+        """The unit, from the newest report both have that tells.
+
+        Each figure is compared only with the other side's nearest in time, and
+        only if it is that one's nearest too. Any two within the few seconds
+        were once compared, and of two reports close together the first figure
+        was matched with the second. Worked out afresh each time: what looked
+        like a pair may not be one once the rest have arrived.
+        """
+        for at in sorted(self._read, reverse=True):
+            said = set()
+            for when in _nearest(at, self._sent):
+                if at not in _nearest(when, self._read):
                     continue
-                as_km, as_miles = _near(figure, km), _near(figure * KM_PER_MILE, km)
-                # Too short a distance to tell, or not the same figure at all.
-                if as_km == as_miles:
-                    continue
-                report = max(at, when)
-                if self._settled is None or report >= self._settled:
-                    self._settled, self.in_miles = report, as_miles
+                figure, km = self._sent[when], self._read[at]
+                said.add((_same(figure, km), _same(figure * KM_PER_MILE, km)))
+            # Not both, too short to tell, nor neither, not one reading at all.
+            if said == {(False, True)}:
+                return True
+            if said == {(True, False)}:
+                return False
+        return self._remembered
 
     def shown(self) -> tuple[float, datetime] | None:
         """The figure to show in km, and its time. None with nothing to show.

@@ -951,9 +951,10 @@ class DataHubLink:
                 and usable_battery(shown, values[shown])
             )
 
-        # A battery range not shown for want of its unit still comes from REST.
-        waiting = self._ranges.get(vin, {}).get(f"{_BATTERY}Range")
-        if waiting is not None and waiting.unsettled:
+        # Nor is a battery range that waits on REST streaming, for want of its
+        # unit or because the figure could be in either.
+        electric = self._ranges.get(vin, {}).get(f"{_BATTERY}Range")
+        if electric is not None and electric.waiting:
             return False
         return all(streams(pair) for pair in _BATTERY_PAIRS)
 

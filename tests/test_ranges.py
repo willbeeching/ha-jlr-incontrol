@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 from datetime import UTC, datetime, timedelta
-from itertools import permutations
+from itertools import permutations, product
 
 import pytest
 
@@ -58,6 +58,57 @@ class TestTheUnit:
                 (kinds[1], seconds / 60, figures[kinds[1]]),
             )
             assert (log.in_miles is True) is settled
+
+    @pytest.mark.parametrize("in_miles", [True, False])
+    def test_two_reports_close_together_are_not_mixed_up(self, in_miles: bool) -> None:
+        # Three seconds apart, each had from both sides. The first streamed
+        # figure was matched with the second REST one, and 4 km shown as 6.4.
+        distances = [2, 4, 6.4, 7, 10, 16, 60, 100, 161, 259]
+        for first, second in product(distances, repeat=2):
+            events: list[Event] = []
+            for minutes, km in ((0, first), (3 / 60, second)):
+                sent = km / KM_PER_MILE if in_miles else km
+                events += [("sent", minutes, sent), ("read", minutes, km)]
+            for order in permutations(events):
+                log = log_of(*order)
+                assert log.in_miles in (None, in_miles), order
+                assert shown(log) == pytest.approx(second, abs=0.1), order
+
+    def test_an_exact_match_overrules_a_near_one_had_before_it(self) -> None:
+        # 100 streamed a second before REST's 161, which is 100 miles. Then the
+        # rest of the two reports arrive.
+        second = 1 / 60
+        log = log_of(("sent", 0, 100), ("read", second, 161))
+        assert log.in_miles is True
+        log.streamed(at(second), 161)
+        assert log.in_miles is False
+        # Or arrive too short to tell, and it is not known after all.
+        log = log_of(("sent", 0, 100), ("read", second, 161), ("read", 0, 130))
+        assert log.in_miles is None
+
+    def test_as_near_before_as_after_and_disagreeing_says_nothing(self) -> None:
+        second = 1 / 60
+        log = log_of(("sent", 0, 100), ("sent", 2 * second, 161))
+        log.read(at(second), 161)
+        assert log.in_miles is None
+
+    @pytest.mark.parametrize(
+        ("events", "waiting"),
+        [
+            ((), False),
+            ((("sent", 10, 379),), True),
+            # Known, and shown.
+            ((("sent", 0, 379), ("read", 0, 610), ("sent", 10, 370)), False),
+            # Known, but this one could be REST's own figure in km.
+            ((("sent", 0, 379), ("read", 0, 610), ("sent", 10, 610)), True),
+            # Known, and REST has caught up.
+            ((("sent", 0, 379), ("read", 0, 610), ("read", 10, 600)), False),
+        ],
+    )
+    def test_a_figure_not_shown_waits_on_rest(
+        self, events: tuple[Event, ...], waiting: bool
+    ) -> None:
+        assert log_of(*events).waiting is waiting
 
     def test_a_distance_too_short_to_tell_says_nothing(self) -> None:
         assert log_of(("sent", 0, 4), ("read", 0, 5)).in_miles is None
@@ -143,8 +194,10 @@ def drive(rng: random.Random, in_miles: bool, steps: int) -> list[tuple[Event, f
     """
     km, now, events = rng.uniform(150, 800), 0.0, []
     for _ in range(steps):
-        now += rng.choice([0.5, 2, 10, 60, 300])
-        what = rng.choice(["park", "drive", "long", "fill"])
+        step = rng.choice([1 / 60, 3 / 60, 0.5, 2, 10, 60, 300])
+        now += step
+        # Nothing much happens to a car in three seconds.
+        what = "park" if step < 0.1 else rng.choice(["park", "drive", "long", "fill"])
         if what == "fill":
             km = rng.uniform(km, 850)
         elif what != "park":
@@ -192,6 +245,29 @@ def test_no_figure_is_ever_shown_in_the_wrong_unit(in_miles: bool) -> None:
             late.clear()
         settled += log.in_miles is in_miles
     assert settled == 200
+
+
+def test_any_figures_at_all_end_the_same_in_any_order() -> None:
+    """Not only what a car could send: close together, short, and unrelated."""
+    rng = random.Random(1)
+    for _ in range(400):
+        events: list[Event] = [
+            (
+                rng.choice(["sent", "read"]),
+                rng.randrange(8) / 60,
+                rng.choice([4, 6.4, 10, 100, 161, 259, 373, 600]),
+            )
+            for _ in range(5)
+        ]
+        # One figure to a report from each side.
+        events = list(
+            {(kind, when): (kind, when, x) for kind, when, x in events}.values()
+        )
+        ends = {
+            (log.in_miles, log.shown(), log.waiting)
+            for log in (log_of(*order) for order in permutations(events))
+        }
+        assert len(ends) == 1, events
 
 
 def test_only_so_many_figures_are_held() -> None:
