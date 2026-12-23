@@ -9,18 +9,20 @@ identifier shipped in clear in every download for as long as that lasted.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 
 pytest.importorskip("pytest_homeassistant_custom_component")
 
-from doubles import KEPT, REGISTRATION, Doubles  # noqa: E402
+from doubles import KEPT, REGISTRATION, Doubles, FakeDataHub  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
 )
 
+from custom_components.jlr_incontrol import datahub_link  # noqa: E402
 from custom_components.jlr_incontrol.diagnostics import (  # noqa: E402
     async_get_config_entry_diagnostics,
 )
@@ -148,3 +150,43 @@ class TestItIsStillWorthDownloading:
         (vehicle,) = diagnostics["vehicles"].values()
         assert vehicle["status"]["ODOMETER"] == "123456"
         assert vehicle["attributes"]["vehicleBrand"] == "Jaguar"
+
+    @pytest.mark.parametrize(
+        "sent",
+        [
+            None,
+            # Made-up values: a reset in epoch seconds, then in milliseconds,
+            # which redaction must leave readable.
+            {"limit": "100", "remaining": "99", "reset": "1800000000"},
+            {"reset": "1800000000000"},
+        ],
+        ids=["never-sent", "seconds", "milliseconds"],
+    )
+    async def test_the_rate_limit_headers_come_through(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        doubles: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        sent: dict[str, str] | None,
+    ) -> None:
+        # The real link over the fake client: the fake link answers its own.
+        monkeypatch.setattr(
+            "custom_components.jlr_incontrol.coordinator.DataHubLink",
+            datahub_link.DataHubLink,
+        )
+        monkeypatch.setattr(
+            datahub_link, "DataHubClient", doubles.builder("datahub", FakeDataHub)
+        )
+
+        async def parked(**kwargs: object) -> str:
+            await asyncio.Event().wait()
+            return "unreachable"
+
+        monkeypatch.setattr(datahub_link, "run_session", parked)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        entry.runtime_data.datahub.client.rate_limit = sent
+        found = await async_get_config_entry_diagnostics(hass, entry)
+        assert found["datahub"]["rate_limit"] == sent
+        assert await hass.config_entries.async_unload(entry.entry_id)

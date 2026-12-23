@@ -27,7 +27,7 @@ import math
 import secrets
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -75,6 +75,14 @@ class DataHubDenied(DataHubError):
 
 class DataHubExpired(DataHubError):
     """The device code ran out before the owner approved it."""
+
+
+class DataHubSlowDown(DataHubError):
+    """The sign-in poll came too soon.
+
+    RFC 8628 3.5: the interval grows by 5 seconds, for this and every later
+    poll. Answered as still pending, it never grew.
+    """
 
 
 class DataHubForbidden(DataHubError):
@@ -218,6 +226,12 @@ def _tokens(body: dict[str, Any]) -> Tokens:
 # cooldown is held in memory and stops every read, so a garbled day-long one
 # should not leave the cars unread until a restart.
 RETRY_AFTER_CAP = 24 * 60 * 60.0
+# Short name for diagnostics, and the header as JLR's guide spells it.
+RATE_LIMIT_HEADERS = (
+    ("limit", "X-RateLimit-Limit"),
+    ("remaining", "X-RateLimit-Remaining"),
+    ("reset", "X-RateLimit-Reset"),
+)
 
 
 def _retry_after(value: str | None) -> float:
@@ -275,6 +289,20 @@ class DataHubClient:
         # limit that began in between let the request out: a read holding a
         # token renewed during another's 429, or a renewal queued for the lock.
         self.before_request: Callable[[], None] | None = None
+        # JLR document X-RateLimit-* on every response and sent none when
+        # measured (November 2026). Kept for diagnostics only, to learn if
+        # they start: nothing is paced by them, Reset's format being unknown.
+        self.rate_limit: dict[str, str] | None = None
+
+    def _note_rate_limit(self, headers: Mapping[str, str]) -> None:
+        """Keep the last response's rate-limit headers that had any."""
+        found = {
+            short: value[:40]
+            for short, name in RATE_LIMIT_HEADERS
+            if (value := headers.get(name)) is not None
+        }
+        if found:
+            self.rate_limit = found
 
     def _assertion(self) -> str:
         now = int(time.time())
@@ -331,6 +359,7 @@ class DataHubClient:
                     status = resp.status
                     nonce = resp.headers.get("DPoP-Nonce")
                     retry_after = resp.headers.get("Retry-After")
+                    self._note_rate_limit(resp.headers)
                     body: Any = None
                     if status != 429:
                         body = await resp.json(content_type=None)
@@ -403,8 +432,10 @@ class DataHubClient:
         if status == 200:
             return _tokens(body)
         error = body.get("error")
-        if error in ("authorization_pending", "slow_down"):
+        if error == "authorization_pending":
             return None
+        if error == "slow_down":
+            raise DataHubSlowDown("JLR asked for slower polling")
         if error == "access_denied":
             raise DataHubDenied("the sign-in was declined")
         if error == "expired_token":
@@ -484,6 +515,7 @@ class DataHubClient:
                     status = resp.status
                     nonce = resp.headers.get("DPoP-Nonce")
                     retry_after = resp.headers.get("Retry-After")
+                    self._note_rate_limit(resp.headers)
                     # A 429 is answered from its status and header alone. Its
                     # body is whatever the gateway in front sends, HTML as
                     # often as JSON, and reading it first turned the limit

@@ -1130,7 +1130,10 @@ class DataHubLink:
                 self._went_down(
                     "stream", f"asked to slow down for {err.retry_after:.0f}s"
                 )
-                delay = max(err.retry_after, RECONNECT_FLOOR)
+                # Doubles as other failures do: a short or missing Retry-After,
+                # taken alone, was retried every minute for as long as JLR kept
+                # refusing. Theirs is the least to wait, past the ceiling too.
+                delay = max(err.retry_after, min(delay * 2, RECONNECT_CEILING))
             except MqttRejected as err:
                 self.stats["last_error"] = str(err)
                 self._stream_after = time.monotonic() + REJECTED_RETRY
@@ -2495,6 +2498,10 @@ class DataHubLink:
             "topics": self._shape,
             "stream_categories": self._stream_categories,
             "stats": dict(self.stats),
+            # The X-RateLimit-* headers last seen. None: JLR have never sent one.
+            "rate_limit": (
+                dict(self.client.rate_limit) if self.client.rate_limit else None
+            ),
             "vehicles": {
                 vehicle_label(vin): {
                     "last_report": self.reports.get(vin),

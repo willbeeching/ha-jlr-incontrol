@@ -32,6 +32,7 @@ from custom_components.jlr_incontrol.datahub import (  # noqa: E402
     DataHubDenied,
     DataHubError,
     DataHubExpired,
+    DataHubSlowDown,
     DeviceLogin,
     generate_credentials,
 )
@@ -311,6 +312,40 @@ class TestAskedToSlowDownWhileApproving:
         assert result["type"] is FlowResultType.CREATE_ENTRY
         # The poll after the 429 waited its 30 seconds.
         assert slept == [0, 30]
+        await hass.config_entries.async_unload(result["result"].entry_id)
+
+    async def test_each_slow_down_adds_five_seconds_for_good(
+        self,
+        hass: HomeAssistant,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        slept: list[float] = []
+
+        async def pause(seconds: float) -> None:
+            slept.append(seconds)
+            await asyncio.sleep(0)
+
+        monkeypatch.setattr(config_flow.DataHubLinker, "_pause", staticmethod(pause))
+        result = await open_setup(hass)
+        build = config_flow.DataHubClient
+
+        def early(*args: Any) -> Any:
+            fake = build(*args)
+            fake.poll_results = [
+                DataHubSlowDown("early"),
+                DataHubSlowDown("early"),
+                fake.tokens,
+            ]
+            return fake
+
+        monkeypatch.setattr(config_flow, "DataHubClient", early)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"client_id": "dsas-0123456789ab"}
+        )
+        result = await finish_setup(hass, result)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert slept == [0, 5, 10]
         await hass.config_entries.async_unload(result["result"].entry_id)
 
 

@@ -31,6 +31,7 @@ from custom_components.jlr_incontrol.datahub import (
     DataHubExpired,
     DataHubForbidden,
     DataHubRateLimited,
+    DataHubSlowDown,
     DeviceLogin,
     certificate_expiry,
     generate_credentials,
@@ -247,12 +248,21 @@ class TestTheDeviceSignIn:
             await client.async_start_device_login()
         assert not isinstance(raised.value, DataHubAuthError)
 
-    @pytest.mark.parametrize("error", ["authorization_pending", "slow_down"])
     async def test_waiting_for_the_owner_is_none(
-        self, credentials: datahub.Credentials, error: str
+        self, credentials: datahub.Credentials
     ) -> None:
-        client, _ = make(credentials, FakeResponse(400, {"error": error}))
+        client, _ = make(
+            credentials, FakeResponse(400, {"error": "authorization_pending"})
+        )
         assert await client.async_poll_device_login(login()) is None
+
+    async def test_being_told_to_slow_down_is_said(
+        self, credentials: datahub.Credentials
+    ) -> None:
+        # Read as still pending, the interval never grew (RFC 8628 3.5).
+        client, _ = make(credentials, FakeResponse(400, {"error": "slow_down"}))
+        with pytest.raises(DataHubSlowDown):
+            await client.async_poll_device_login(login())
 
     @pytest.mark.parametrize(
         ("error", "raised"),
@@ -387,6 +397,98 @@ class TestTheNonceChallenge:
             session.calls[1][2]["headers"]["DPoP"], options={"verify_signature": False}
         )
         assert proof["nonce"] == "n2"
+
+
+class TestTheRateLimitHeaders:
+    """Documented on every response, sent on none so far: recorded only."""
+
+    HEADERS = {
+        "X-RateLimit-Limit": "100",
+        "X-RateLimit-Remaining": "99",
+        "X-RateLimit-Reset": "1800000000",
+    }
+    KEPT = {"limit": "100", "remaining": "99", "reset": "1800000000"}
+
+    async def test_none_until_jlr_send_one(
+        self, credentials: datahub.Credentials
+    ) -> None:
+        client, _ = make(credentials, FakeResponse(200, {}))
+        await client.async_get("/v1/x", "t")
+        assert client.rate_limit is None
+
+    async def test_they_are_kept_from_a_read(
+        self, credentials: datahub.Credentials
+    ) -> None:
+        client, _ = make(credentials, FakeResponse(200, {}, self.HEADERS))
+        await client.async_get("/v1/x", "t")
+        assert client.rate_limit == self.KEPT
+
+    async def test_they_are_kept_from_a_token_request(
+        self, credentials: datahub.Credentials
+    ) -> None:
+        response = ok_token()
+        response.headers = self.HEADERS
+        client, _ = make(credentials, response)
+        await client.async_refresh("offline-1")
+        assert client.rate_limit == self.KEPT
+
+    @pytest.mark.parametrize("call", ["read", "renewal"])
+    async def test_they_are_kept_from_a_429(
+        self, credentials: datahub.Credentials, call: str
+    ) -> None:
+        client, _ = make(
+            credentials, FakeResponse(429, ValueError("<html>"), self.HEADERS)
+        )
+        with pytest.raises(DataHubRateLimited):
+            if call == "read":
+                await client.async_get("/v1/x", "t")
+            else:
+                await client.async_refresh("offline-1")
+        assert client.rate_limit == self.KEPT
+
+    @pytest.mark.parametrize("call", ["read", "renewal"])
+    async def test_a_body_that_cannot_be_read_does_not_lose_them(
+        self, credentials: datahub.Credentials, call: str
+    ) -> None:
+        client, _ = make(
+            credentials, FakeResponse(200, ValueError("html"), self.HEADERS)
+        )
+        with pytest.raises(DataHubError):
+            if call == "read":
+                await client.async_get("/v1/x", "t")
+            else:
+                await client.async_refresh("offline-1")
+        assert client.rate_limit == self.KEPT
+
+    async def test_only_those_sent_are_kept(
+        self, credentials: datahub.Credentials
+    ) -> None:
+        client, _ = make(
+            credentials, FakeResponse(200, {}, {"X-RateLimit-Remaining": "0"})
+        )
+        await client.async_get("/v1/x", "t")
+        assert client.rate_limit == {"remaining": "0"}
+
+    async def test_a_response_without_them_keeps_the_last(
+        self, credentials: datahub.Credentials
+    ) -> None:
+        client, _ = make(
+            credentials,
+            FakeResponse(200, {}, self.HEADERS),
+            FakeResponse(200, {}),
+        )
+        await client.async_get("/v1/x", "t")
+        await client.async_get("/v1/x", "t")
+        assert client.rate_limit == self.KEPT
+
+    async def test_an_overlong_value_is_cut(
+        self, credentials: datahub.Credentials
+    ) -> None:
+        client, _ = make(
+            credentials, FakeResponse(200, {}, {"X-RateLimit-Reset": "9" * 500})
+        )
+        await client.async_get("/v1/x", "t")
+        assert client.rate_limit == {"reset": "9" * 40}
 
 
 class TestTheStreamToken:

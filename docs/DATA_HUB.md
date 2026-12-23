@@ -160,7 +160,8 @@ data.jlr.com.
   JLR send no position while the car is being driven, matching their own app, which hides it. JLR end each session at an hour;
   the integration closes it at 55 minutes on its own schedule and reconnects at once. After a
   session that ended any other way it waits at least 30 seconds, and backs off to 15 minutes when
-  connections keep failing. A broker that does not confirm the subscription within 30 seconds counts
+  connections keep failing. Repeated rate limits back off the same way, and never retry sooner
+  than JLR's `Retry-After`. A broker that does not confirm the subscription within 30 seconds counts
   as a failed connection. If the broker
   turns every way of logging in down, it waits six hours before asking again.
 
@@ -173,7 +174,7 @@ Measured on a UK account in November 2026. The integration follows what was meas
 | Access token lifetime | 1 hour | 5 minutes |
 | Refresh token | 14 days | An "Offline" token with no expiry |
 | `Vehicle.TraveledDistance` | km | metres |
-| Rate limits | Headers on every response | No rate-limit headers on any response |
+| Rate limits | Headers on every response | No rate-limit headers on any response; if they ever arrive, diagnostics show them under `rate_limit` |
 | Stream broker | `stream-data.jlr-vcdp.com` | The portal shows `stream-data.b2b-prod.jlr-vcdp.com`, which does not resolve. The docs' host is used, and the portal's tried if it fails. |
 | Stream username | from the portal | The portal shows it in capitals, but shows that whole panel in capitals. The client ID as issued is tried first. |
 

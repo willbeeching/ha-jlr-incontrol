@@ -590,6 +590,60 @@ class TestTheLoop:
         await run(link)
         assert 600 <= pause.waits[0] <= 720
 
+    async def test_repeated_rate_limits_back_off_to_the_ceiling(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link, pause = bare_link(hass, linked, 7)
+        hub.datahub.stream_result = DataHubRateLimited(10)
+        await run(link)
+        waits = pause.waits
+        # Strictly longer each time until the ceiling, whatever the jitter.
+        assert waits[0] < waits[1] < waits[2] < waits[3] < waits[4]
+        assert all(w <= datahub_link.RECONNECT_CEILING * 1.2 for w in waits)
+        assert all(w >= datahub_link.RECONNECT_CEILING for w in waits[4:])
+
+    async def test_a_rate_limit_past_the_ceiling_is_waited_in_full_every_time(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link, pause = bare_link(hass, linked, 3)
+        hub.datahub.stream_result = DataHubRateLimited(3600)
+        await run(link)
+        assert all(3600 <= w <= 3600 * 1.2 for w in pause.waits)
+
+    @pytest.mark.parametrize(
+        ("session", "waits_after"),
+        [
+            ((datahub_link.HEALTHY_SESSION, False), 1),
+            ((datahub_link.SESSION_SECONDS, True), 0),
+        ],
+        ids=["healthy", "renewed"],
+    )
+    async def test_a_good_session_starts_the_rate_limit_backoff_again(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        monkeypatch: pytest.MonkeyPatch,
+        session: tuple[float, bool],
+        waits_after: int,
+    ) -> None:
+        limited = DataHubRateLimited(10)
+        results = iter([limited, limited, limited, session, limited])
+        link, pause = bare_link(hass, linked, 4 + waits_after)
+
+        async def once() -> tuple[float, bool]:
+            if isinstance(result := next(results), Exception):
+                raise result
+            return result
+
+        monkeypatch.setattr(link, "_async_stream_once", once)
+        await run(link)
+        # As long as the first one was, and shorter than the one before it.
+        floor = datahub_link.RECONNECT_FLOOR
+        assert floor * 2 <= pause.waits[-1] <= floor * 2 * 1.2
+        assert pause.waits[-1] < pause.waits[2]
+
     async def test_a_revoked_link_stops_and_asks_to_be_linked_again(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
     ) -> None:
