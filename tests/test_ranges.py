@@ -228,10 +228,51 @@ class TestAChargingRate:
                 log = self.rate(*sent, ("sent", 10, km))
                 assert log.shown() == (km, at(10)), km
             for miles in {int(km / KM_PER_MILE), round(km / KM_PER_MILE)} - {km}:
+                if km in pair or miles == max(pair):
+                    # The same figure again is a repeat, and nothing in it says
+                    # that it was meant for a new pair.
+                    continue
                 for halves in ((km, miles), (miles, km)):
                     log = self.rate(*sent, *(("sent", 10, x) for x in halves))
                     assert log.shown() == (km, at(10)), halves
                     assert log.in_both
+
+    @pytest.mark.parametrize(
+        ("sent", "km"),
+        [
+            ((20, 12), 20),
+            ((20, 12, 8), 8),
+            ((20, 12, 0), 0),
+            ((20, 12, 8, 5), 8),
+            ((20, 12, 5, 8), 8),
+            ((12, 20, 13, 8), 13),
+            ((12, 20, 8, 13), 13),
+            ((20, 12, 31, 19), 31),
+            ((20, 12, 8, 5, 31, 19), 31),
+            ((20, 12, 8, 5, 40), 40),
+        ],
+    )
+    def test_a_message_sent_twice_changes_nothing(
+        self, sent: tuple[int, ...], km: int
+    ) -> None:
+        # Any of them again, once or twice, at any point after it first came. A
+        # second 12 had met the 8 of a correction, and left its 5 to be shown.
+        assert self.rate(*(("sent", 10, x) for x in sent)).shown() == (km, at(10))
+        for first, figure in enumerate(sent):
+            for later in range(first + 1, len(sent) + 1):
+                for times in (1, 2):
+                    twice = [*sent[:later], *[figure] * times, *sent[later:]]
+                    log = self.rate(*(("sent", 10, x) for x in twice))
+                    assert log.shown() == (km, at(10)), twice
+
+    @pytest.mark.parametrize("again", [(20, 12), (12, 20)])
+    @pytest.mark.parametrize("correction", [(8,), (8, 5), (0,)])
+    def test_a_whole_pair_sent_again_is_that_rate_again(
+        self, again: tuple[int, int], correction: tuple[int, ...]
+    ) -> None:
+        sent = (20, 12, *correction, *again)
+        log = self.rate(*(("sent", 10, x) for x in sent))
+        assert log.shown() == (20, at(10))
 
     def test_a_correction_is_km_on_a_car_that_sends_both(self) -> None:
         # The read came between the two halves, and 12 beside 20 taught miles.

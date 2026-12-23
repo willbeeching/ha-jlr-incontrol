@@ -100,10 +100,12 @@ class RangeLog:
         # Streamed times that may be half of a pair, whose other half has not
         # had time to come. Nothing is shown by them yet.
         self._held_back: set[datetime] = set()
-        # For a rate, each time's messages in turn: the last two that were one
-        # rate in both units, and the figure since then, still without another.
-        self._whole: dict[datetime, list[float]] = {}
+        # For a rate, what each time's messages have come to: the pairs that were
+        # one rate in both units, the one that stands last, a figure since then
+        # with no match yet, and half of a pair that has come again.
+        self._pairs: dict[datetime, list[list[float]]] = {}
         self._since: dict[datetime, float] = {}
+        self._again: dict[datetime, float] = {}
 
     @property
     def unsettled(self) -> bool:
@@ -166,11 +168,27 @@ class RangeLog:
         another. Matched against the last figure whatever it was part of, an 8
         that corrected 20 and 12 was taken for the miles of that 12, and which
         of the two had come first decided what was shown.
+
+        Half of a pair that comes again is JLR sending it twice, and begins
+        nothing: a second 12 did, met the 8 of the 8 and 5 that followed, and
+        left the 5 to be shown. Both halves again are that rate once more.
         """
+        pairs = self._pairs.setdefault(when, [])
+        again = self._again.pop(when, None)
+        if any(figure in pair for pair in pairs):
+            self._again[when] = figure
+            for pair in pairs:
+                if again != figure and again in pair and figure in pair:
+                    pairs.remove(pair)
+                    pairs.append(pair)
+                    self._since.pop(when, None)
+                    del self._again[when]
+                    break
+            return
         since = self._since.pop(when, None)
-        pair = [] if since is None or since == figure else [since, figure]
-        if _both_units(pair) is not None:
-            self._whole[when] = pair
+        halves = [] if since is None or since == figure else [since, figure]
+        if _both_units(halves) is not None:
+            pairs.append(halves)
         else:
             self._since[when] = figure
 
@@ -194,8 +212,9 @@ class RangeLog:
             self._sent,
             self._labelled,
             self._read,
-            self._whole,
+            self._pairs,
             self._since,
+            self._again,
         ):
             for old in [at for at in kind if at < since]:
                 del kind[old]
@@ -204,7 +223,10 @@ class RangeLog:
 
     def _pair(self, when: datetime) -> float | None:
         """The km of a time's figures, where they are one distance in two units."""
-        return _both_units((self._whole if self._rate else self._sent).get(when, []))
+        if self._rate:
+            pairs = self._pairs.get(when)
+            return _both_units(pairs[-1]) if pairs else None
+        return _both_units(self._sent.get(when, []))
 
     def _is_pair(self, when: datetime) -> bool:
         """Whether a time's streamed figures are one distance in both units.
@@ -294,8 +316,7 @@ class RangeLog:
         sent, km = self._sent.get(when, []), self._pair(when)
         if self._rate:
             since = self._since.get(when)
-            if since is None or since in self._whole.get(when, []):
-                # Nothing since the pair, or half of it again, which is no news.
+            if since is None:
                 return km
             sent = [since]
         elif km is not None:

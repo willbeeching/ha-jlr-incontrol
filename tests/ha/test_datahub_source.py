@@ -1021,6 +1021,12 @@ class TestARestartWhileTheCarSaysNothing:
             for figure in order:
                 await state_after(f"10:{minute}:00", figure)
             assert await state_after(f"10:{minute}:00", last) == last
+        # Nor does half of that pair sent twice take the place of one.
+        for minute, (km, miles) in enumerate(((8, 5), (13, 8)), 12):
+            for figure in (*order, order[1]):
+                await state_after(f"10:{minute}:00", figure)
+            assert await state_after(f"10:{minute}:00", km) == km
+            assert await state_after(f"10:{minute}:00", miles) == km
         await hass.config_entries.async_unload(entry.entry_id)
 
     @pytest.mark.parametrize(
