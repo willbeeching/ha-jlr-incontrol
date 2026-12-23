@@ -104,7 +104,8 @@ _COORDINATE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Shorter than this, a known value is as likely to be part of something else.
+# Shorter than this, a known value is as likely to be part of something else, so
+# it is only looked for as a word of its own.
 _KNOWN_LENGTH = 5
 
 # What vehicle labels are keyed with. Random until setup gives this
@@ -166,23 +167,40 @@ def scrub_known(value: Any, known: Iterable[Any]) -> Any:
 
     For identifiers with no shape to go by, such as an account id or a plate,
     where they turn up under a key that does not name them: an error body.
+
+    A short one, such as the plate A1, only as a whole word, and one that is
+    only digits only in a sentence: a car's readings and times are full of them.
     """
     # Longest first, so that one inside another does not leave the rest of it.
-    texts = sorted(
-        {t for k in known if k and len(t := str(k)) >= _KNOWN_LENGTH},
-        key=len,
-        reverse=True,
-    )
+    texts = sorted({t for k in known if k and (t := str(k).strip())}, key=len)
     if not texts:
         return value
-    pattern = re.compile("|".join(re.escape(t) for t in texts), re.IGNORECASE)
+
+    def matching(chosen: list[str]) -> re.Pattern[str]:
+        return re.compile(
+            "|".join(
+                (
+                    re.escape(t)
+                    if len(t) >= _KNOWN_LENGTH
+                    else rf"(?<!\w){re.escape(t)}(?!\w)"
+                )
+                for t in reversed(chosen)
+            )
+            or r"(?!)",
+            re.IGNORECASE,
+        )
+
+    in_a_sentence = matching(texts)
+    alone = matching([t for t in texts if len(t) >= _KNOWN_LENGTH or not t.isdigit()])
 
     def walk(item: Any) -> Any:
         if isinstance(item, dict):
             return {walk(k): walk(v) for k, v in item.items()}
         if isinstance(item, (list, tuple)):
             return [walk(i) for i in item]
-        return pattern.sub(REDACTED, item) if isinstance(item, str) else item
+        if not isinstance(item, str):
+            return item
+        return (in_a_sentence if " " in item else alone).sub(REDACTED, item)
 
     return walk(value)
 
