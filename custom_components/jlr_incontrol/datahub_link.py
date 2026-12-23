@@ -2276,7 +2276,11 @@ class DataHubLink:
         )
 
     def diagnostics(self) -> dict[str, Any]:
-        """What the link has seen, without values or identifiers."""
+        """What the link has seen, without identifiers.
+
+        And without values, but for the ranges: a figure is what tells miles
+        from kilometres.
+        """
         return {
             "connected": self.connected,
             "signed_out": self.signed_out,
@@ -2304,6 +2308,12 @@ class DataHubLink:
                         ]
                         for name, log in sorted(self._ranges.get(vin, {}).items())
                         if log.in_miles is not None or log.unsettled
+                    },
+                    # And what that was judged from, the times above all: only
+                    # a streamed one and a read of the same second say.
+                    "range_reports": {
+                        name: log.latest()
+                        for name, log in sorted(self._ranges.get(vin, {}).items())
                     },
                     # The latest fix's time on its own key: under the signal
                     # names it is redacted with the coordinates it belongs to.
