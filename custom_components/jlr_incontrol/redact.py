@@ -13,8 +13,10 @@ fixed list of exact keys kept missing; a substring rule instead matches
 
 from __future__ import annotations
 
+import hmac
 import re
-from hashlib import sha256
+import secrets
+from collections.abc import Iterable
 from typing import Any
 
 REDACTED = "**REDACTED**"
@@ -39,6 +41,25 @@ _SENSITIVE_SUFFIXES = (
     # at data.jlr.com, and the account its stream topics are addressed to.
     "CLIENTID",
     "ACCOUNTID",
+    # What the owner calls the car, which may be their name or its plate, and
+    # the plate under the Data Hub's own name for it. An entry that began on
+    # 2.x still holds the nickname, and it went out in every download.
+    "NICKNAME",
+    "LICENSEPLATE",
+    # Beside the model and year it narrows a car down, and explains no fault.
+    "COLOUR",
+    "COLOR",
+    # Who the owner is and where they live. JLR have not sent these; should
+    # they start, the first download is not to be how anyone finds out.
+    "FIRSTNAME",
+    "LASTNAME",
+    "SURNAME",
+    "FULLNAME",
+    "OWNERNAME",
+    "PHONENUMBER",
+    "ADDRESS",
+    "POSTCODE",
+    "POSTALCODE",
 )
 # These are unambiguous wherever they appear in a name.
 _SENSITIVE_FRAGMENTS = (
@@ -52,7 +73,10 @@ _SENSITIVE_FRAGMENTS = (
     # certificate is public, but it is paired with this one account.
     "PRIVATEKEY",
     "CERTIFICATE",
+    "COORDINATE",
 )
+# Short names for a coordinate, matched whole: as a suffix LAT is in FLAT.
+_SENSITIVE_NAMES = frozenset(("LAT", "LON", "LNG", "LATLON", "LATLNG"))
 
 # A VIN is exactly 17 characters and never uses I, O or Q — they are excluded
 # from the standard so they cannot be misread as 1 and 0. Catching the shape
@@ -70,18 +94,45 @@ _UUID_RE = re.compile(
     r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 
+# The same for an email address and a pair of coordinates, which an error body
+# may quote back. Four decimals is about ten metres: a front door.
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_COORDINATES_RE = re.compile(r"-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}")
+# One alone, by the name before it: a query string, or JSON quoted as text.
+_COORDINATE_RE = re.compile(
+    r"\b((?:lat|lon)(?:itude|gitude)?|lng)(\W{1,5}?)-?\d{1,3}(?:\.\d+)?\b",
+    re.IGNORECASE,
+)
+
+# Shorter than this, a known value is as likely to be part of something else.
+_KNOWN_LENGTH = 5
+
+# What vehicle labels are keyed with. Random until setup gives this
+# installation's own, so that there is never a label without a key.
+_label_key = secrets.token_bytes(32)
+
+
+def set_label_key(key: str) -> None:
+    """Key the vehicle labels to this installation, so they outlast a restart."""
+    global _label_key
+    _label_key = key.encode()
+
 
 def vehicle_label(vin: str) -> str:
     """A stable, non-identifying name for a vehicle, for logs and diagnostics.
 
     A digest rather than the last few characters of the VIN: that tail is the
     serial, which narrows a car a long way when the make and model are sitting
-    next to it. This reverses to nothing, and being stable it still lets one
-    car be followed across a log and a diagnostics dump.
+    next to it. Being stable it still lets one car be followed across a log
+    and a diagnostics dump.
+
+    Keyed, because a plain digest of a VIN can be guessed: the model and year
+    in the same dump leave little of it unknown but a six-digit serial, and
+    trying them all takes seconds.
     """
     if not vin:
         return "vehicle_unknown"
-    return f"vehicle_{sha256(vin.encode()).hexdigest()[:6]}"
+    return f"vehicle_{hmac.new(_label_key, vin.encode(), 'sha256').hexdigest()[:6]}"
 
 
 def _is_sensitive(key: Any) -> bool:
@@ -89,19 +140,51 @@ def _is_sensitive(key: Any) -> bool:
     if not isinstance(key, str):
         return False
     normalised = "".join(c for c in key.upper() if c.isalnum())
-    return normalised.endswith(_SENSITIVE_SUFFIXES) or any(
-        fragment in normalised for fragment in _SENSITIVE_FRAGMENTS
+    return (
+        normalised in _SENSITIVE_NAMES
+        or normalised.endswith(_SENSITIVE_SUFFIXES)
+        or any(fragment in normalised for fragment in _SENSITIVE_FRAGMENTS)
     )
 
 
 def scrub_text(text: str) -> str:
-    """Replace anything VIN- or uuid-shaped in free text.
+    """Replace anything shaped like an identifier in free text.
+
+    That is a VIN, a uuid, an email address or a pair of coordinates.
 
     By shape, because the identifiers that have actually escaped did so
     embedded in a value — a URL, a topic name, an error body — where there is
     no key to match on.
     """
-    return _UUID_RE.sub(REDACTED, _VIN_RE.sub(REDACTED, text))
+    for shape in (_VIN_RE, _UUID_RE, _EMAIL_RE, _COORDINATES_RE):
+        text = shape.sub(REDACTED, text)
+    return _COORDINATE_RE.sub(rf"\1\2{REDACTED}", text)
+
+
+def scrub_known(value: Any, known: Iterable[Any]) -> Any:
+    """Redact these exact values wherever they appear in a JSON-shaped value.
+
+    For identifiers with no shape to go by, such as an account id or a plate,
+    where they turn up under a key that does not name them: an error body.
+    """
+    # Longest first, so that one inside another does not leave the rest of it.
+    texts = sorted(
+        {t for k in known if k and len(t := str(k)) >= _KNOWN_LENGTH},
+        key=len,
+        reverse=True,
+    )
+    if not texts:
+        return value
+    pattern = re.compile("|".join(re.escape(t) for t in texts), re.IGNORECASE)
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, dict):
+            return {walk(k): walk(v) for k, v in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [walk(i) for i in item]
+        return pattern.sub(REDACTED, item) if isinstance(item, str) else item
+
+    return walk(value)
 
 
 def scrub(value: Any) -> Any:

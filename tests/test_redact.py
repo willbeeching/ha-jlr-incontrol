@@ -9,8 +9,18 @@ redaction named ``imei`` while the payload calls it ``TU_STATUS_IMEI``.
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 
-from jlr.redact import REDACTED, scrub, scrub_text, vehicle_label
+import pytest
+from jlr import redact
+from jlr.redact import (
+    REDACTED,
+    scrub,
+    scrub_known,
+    scrub_text,
+    set_label_key,
+    vehicle_label,
+)
 
 VIN = "SALEA6AU6P2152296"
 OTHER_VIN = "SADHA2B14M1617505"
@@ -31,6 +41,20 @@ class TestVehicleLabel:
         assert VIN[-4:] not in label
         assert VIN[-6:] not in label
 
+    def test_cannot_be_found_by_trying_vins(self) -> None:
+        # A plain digest could: the model and year beside it leave a serial
+        # number to guess.
+        assert vehicle_label(VIN) != (f"vehicle_{sha256(VIN.encode()).hexdigest()[:6]}")
+
+    def test_is_the_installation_s_own(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(redact, "_label_key", b"")
+        set_label_key("one")
+        first = vehicle_label(VIN)
+        set_label_key("two")
+        assert vehicle_label(VIN) != first
+        set_label_key("one")
+        assert vehicle_label(VIN) == first
+
     def test_survives_a_missing_vin(self) -> None:
         assert vehicle_label("") == "vehicle_unknown"
 
@@ -48,6 +72,11 @@ class TestSensitiveKeys:
             "latitude": 51.5,
             "longitude": -0.1,
             "portal_id": "ENC123",
+            "nickname": "Sam's car",
+            "LicensePlate": "AB12 CDE",
+            "colour": "Fuji White",
+            "firstName": "Sam",
+            "homeAddress": "1 High Street",
         }
         assert all(value == REDACTED for value in scrub(payload).values())
 
@@ -88,6 +117,67 @@ class TestVinShapedText:
         assert scrub_text("L8B2-70712-AAC") == "L8B2-70712-AAC"
 
 
+class TestOwnerShapedText:
+    def test_catches_an_email_address(self) -> None:
+        assert scrub_text("no account for sam.x+jlr@example.co.uk.") == (
+            f"no account for {REDACTED}."
+        )
+
+    def test_catches_a_pair_of_coordinates(self) -> None:
+        assert scrub_text("at 51.50072, -0.12462 now") == f"at {REDACTED} now"
+
+    @pytest.mark.parametrize("text", ["13.1", "3.0.3, 2026.12.3", "GET answered 404"])
+    def test_leaves_other_numbers_alone(self, text: str) -> None:
+        assert scrub_text(text) == text
+
+
+class TestCoordinates:
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"lat": 51.5, "lng": -0.12},
+            {"startCoordinates": "51.5 -0.12"},
+            {"error": "GET /near?lat=51.5&lon=-0.12 answered 500"},
+            {"error": '{"latitude": 51.5, "longitude": -0.12}'},
+        ],
+    )
+    def test_are_masked_however_they_are_written(self, payload: dict) -> None:
+        text = json.dumps(scrub(payload))
+        assert "51.5" not in text
+        assert "0.12" not in text
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"DOOR_BOOT_POSITION": "CLOSED"},
+            {"Vehicle.Cabin.Door.Row1.DriverSide.Window.Position": "none"},
+            {"location": {"vehicle_1a2b3c": "permitted"}},
+            {"position_stale": False},
+            {"Vehicle.CurrentLocation.Heading": 270},
+            {"TYRE_FLAT": 0},
+            {"note": "platform 12, flat 3"},
+        ],
+    )
+    def test_what_only_sounds_like_one_is_left(self, payload: dict) -> None:
+        assert scrub(payload) == payload
+
+
+class TestKnownValues:
+    def test_go_wherever_they_are(self) -> None:
+        value = {"a": ["refused for ACC-778899"], "acc-778899": 1, "n": 2}
+        assert scrub_known(value, ["ACC-778899"]) == {
+            "a": [f"refused for {REDACTED}"],
+            REDACTED: 1,
+            "n": 2,
+        }
+
+    def test_the_longest_goes_first(self) -> None:
+        assert scrub_known("acct-12345-eu", ["12345", "acct-12345-eu"]) == REDACTED
+
+    def test_one_missing_or_too_short_to_tell_takes_nothing(self) -> None:
+        assert scrub_known({"model": "Range"}, [None, "", "ang"]) == {"model": "Range"}
+
+
 class TestUuidShapedText:
     """The device id, which a key-based rule keeps missing.
 
@@ -122,7 +212,8 @@ class TestDiagnosticsShape:
                 "vehicles": {
                     vehicle_label(VIN): {
                         "attributes": {
-                            "nickname": "Defender",
+                            "model": "Defender",
+                            "nickname": "Sam's car",
                             "registrationNumber": "AB12 CDE",
                         },
                         "status": {
@@ -138,6 +229,7 @@ class TestDiagnosticsShape:
         serialised = json.dumps(dump)
         for secret in (
             VIN,
+            "Sam's car",
             "AB12 CDE",
             "359972461763135",
             "207VIHJB69057",
