@@ -43,6 +43,12 @@ _REFUSALS = {
 LOGIN_STAGE = "the login was accepted"
 SUBSCRIPTION_STAGE = "the subscription was confirmed"
 
+# How a session that ran for as long as it was asked to ends.
+TIME_LIMIT = "time limit"
+
+# How long the broker has to answer each step of connecting.
+ANSWER_SECONDS = 30.0
+
 # Large enough for any signal message seen; small enough that a corrupt length
 # cannot make us buffer the broker's whole stream.
 MAX_PACKET = 1 << 20
@@ -172,7 +178,7 @@ async def run_session(
                 ssl=ssl_context,
                 server_hostname=host if ssl_context else None,
             ),
-            timeout=30,
+            timeout=ANSWER_SECONDS,
         )
     except (OSError, TimeoutError) as err:
         raise MqttError(f"could not connect: {err!r}") from err
@@ -190,7 +196,9 @@ async def run_session(
             connect_packet(client_id, username, password, max(1, round(keepalive)))
         )
         await writer.drain()
-        kind, body = await asyncio.wait_for(_read_packet(reader), timeout=30)
+        kind, body = await asyncio.wait_for(
+            _read_packet(reader), timeout=ANSWER_SECONDS
+        )
         if kind & 0xF0 != CONNACK or len(body) < 2:
             raise MqttError("no CONNACK")
         if body[1]:
@@ -205,12 +213,18 @@ async def run_session(
         # It used to run on what arrived, and a busy stream that reset it
         # with every message kept the client silent until the broker cut it.
         last_sent = loop.time()
+        # Without a deadline, a broker that answered pings but never the subscription
+        # held a session to its time limit that nothing could arrive on, and
+        # the next then began as if that one had been healthy.
+        confirm_by = last_sent + ANSWER_SECONDS
         awaiting_ping = False
         subscribed = False
         while True:
             now = loop.time()
             if deadline is not None and now >= deadline:
-                return "time limit"
+                return TIME_LIMIT
+            if not subscribed and now >= confirm_by:
+                raise MqttError("the subscription went unanswered")
             if now - last_sent >= keepalive:
                 if awaiting_ping:
                     raise MqttError("keepalive went unanswered")
@@ -221,6 +235,8 @@ async def run_session(
             wait = max(0.0, keepalive - (loop.time() - last_sent))
             if deadline is not None:
                 wait = min(wait, max(0.0, deadline - loop.time()))
+            if not subscribed:
+                wait = min(wait, max(0.0, confirm_by - loop.time()))
             if reading is None:
                 reading = asyncio.ensure_future(_read_packet(reader))
             done, _ = await asyncio.wait({reading}, timeout=wait)

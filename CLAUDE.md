@@ -222,6 +222,9 @@ the user-facing detail; what matters when changing the code:
   but only when a journey ends (about 34 seconds after), never during a drive,
   as JLR's own app hides position while driving. Status alone stays as the
   fallback layout for an account that refuses the topic.
+  A session that ends on our own time limit is renewed at once, with the stream
+  sensor left on; judge that on the reason as well as the length, which has
+  connecting in it. One whose subscription is never confirmed is a failure.
   The stream delivers while a car is driven, about 16 seconds behind the car's
   own report time (measured on two cars, November 2026).
   The stream has one topic per data category, and JLR's catalog files every
@@ -237,11 +240,14 @@ the user-facing detail; what matters when changing the code:
   its SUBACK and stay connected (`on_refused`); that is only dropped from the
   topics diagnostics lists, with no retry. The stream waits for the first status
   and location reads, failed or not, to know which cars to ask for, unless the
-  entry's `allowed` has an answer for every car from an earlier run. `allowed`
+  entry's `allowed` has an answer for every car from an earlier run, and none of
+  them refused position (declaring a car and restarting would otherwise start on
+  the old refusal). It is pruned with the vehicle list. `allowed`
   only chooses topics: never load it into `self.ev`, which holds back a first
   status without battery data, and do not store the working layout with it, as
   one refusal would then outlive every restart. Position is left out per car
-  JLR refuse it for. JLR's public catalog (`/v1/categories`, December 2026)
+  JLR refuse it for, and the layout is chosen afresh whenever those cars change:
+  one kept from when no car had position has nothing to fall back to. JLR's public catalog (`/v1/categories`, December 2026)
   marks only `status`, `ev` and `position` signals streamable; its `vin` filter
   answers by the `usership` it is sent, not by what the car is declared as. Messages on `ev` never
   count in `stats["fresh"]`, which is judged on a report time kept without them

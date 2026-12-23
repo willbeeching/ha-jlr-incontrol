@@ -108,7 +108,8 @@ data.jlr.com.
   and is asked again once a day rather than every read. The answer per car is in diagnostics under
   `ev`. From 3.0.2 the stream also subscribes to the `ev` topic of each car that answers here. The
   stream waits for the first status and location reads so that it knows which topics to ask for.
-  The answers are kept, so later starts connect without waiting, unless a car is new. A car that
+  The answers are kept, so later starts connect without waiting, unless a car is new or its location
+  was refused. A car that
   starts answering later is added at the next stream session. If the broker refuses a
   subscription with `ev` in it, `ev` is left out for 24 hours. If it refuses the one filter but
   keeps the connection, `ev` is just not listed as subscribed. Neither messages on `ev` nor reads of
@@ -158,7 +159,9 @@ data.jlr.com.
   reports it, typically within about 16 seconds, and the car's position when a journey ends.
   JLR send no position while the car is being driven, matching their own app, which hides it. JLR end each session at an hour;
   the integration closes it at 55 minutes on its own schedule and reconnects at once. After a
-  session that ended any other way it waits at least 30 seconds, and backs off to 15 minutes when connections keep failing. If the broker
+  session that ended any other way it waits at least 30 seconds, and backs off to 15 minutes when
+  connections keep failing. A broker that does not confirm the subscription within 30 seconds counts
+  as a failed connection. If the broker
   turns every way of logging in down, it waits six hours before asking again.
 
 ## What JLR's docs get wrong

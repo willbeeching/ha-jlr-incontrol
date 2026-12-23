@@ -419,12 +419,12 @@ class TestTheLoop:
     ) -> None:
         link, pause = bare_link(hass, linked, 1)
         # The first session runs its full length; the next is cut short.
-        lengths = iter([datahub_link.SESSION_SECONDS, 0.0])
+        ends = iter([(datahub_link.SESSION_SECONDS, True), (0.0, False)])
         once = link._async_stream_once
 
-        async def timed() -> float:
+        async def timed() -> tuple[float, bool]:
             await once()
-            return next(lengths)
+            return next(ends)
 
         monkeypatch.setattr(link, "_async_stream_once", timed)
         broker.sessions += [([], "time limit"), ([], "closed by broker")]
@@ -443,13 +443,12 @@ class TestTheLoop:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         link, pause = bare_link(hass, linked, 2)
-        results = iter([datahub_link.SESSION_SECONDS, MqttError("a"), MqttError("b")])
+        results = iter([None, MqttError("a"), MqttError("b")])
 
-        async def once() -> float:
-            result = next(results)
-            if isinstance(result, MqttError):
-                raise result
-            return result
+        async def once() -> tuple[float, bool]:
+            if (error := next(results)) is not None:
+                raise error
+            return datahub_link.SESSION_SECONDS, True
 
         monkeypatch.setattr(link, "_async_stream_once", once)
         await run(link)
@@ -462,11 +461,13 @@ class TestTheLoop:
         monkeypatch: pytest.MonkeyPatch,
         after: Callable[[DataHubLink], None],
         second: Any = "closed by broker",
+        first: str = "time limit",
     ) -> list[bool]:
         """What the stream sensor shows over a full session and the next.
 
-        ``after`` runs as the first session ends; ``second`` is how the next
-        attempt at the broker ends, before subscribing if it is an exception.
+        ``after`` runs as the first session ends, for the reason ``first``;
+        ``second`` is how the next attempt at the broker ends, before
+        subscribing if it is an exception.
         """
         link, _ = bare_link(hass, entry, 1)
         now = [1000.0]
@@ -486,7 +487,7 @@ class TestTheLoop:
                 kwargs["on_subscribed"]()
                 now[0] += datahub_link.SESSION_SECONDS
                 after(link)
-                return "time limit"
+                return first
             if isinstance(second, Exception):
                 raise second
             shown.append(link.connected)
@@ -509,6 +510,22 @@ class TestTheLoop:
         # On, still on as the second session starts, and off only when that
         # one is cut short.
         assert shown == [True, True, False]
+
+    async def test_a_session_the_broker_closed_late_is_not_a_renewal(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Connecting counts in how long it lasted, so one the broker closed
+        # just short of the limit had lasted as long as a full session.
+        shown = await self._renewal(
+            hass, linked, monkeypatch, lambda link: None, first="closed by broker"
+        )
+        # Off, and the wait came before any second session.
+        assert shown == [True, False]
 
     async def test_a_renewal_the_broker_does_not_answer_shows(
         self,
@@ -3339,6 +3356,54 @@ class TestTheAnswersAreRemembered:
         assert linked.data["datahub"]["refresh_token"] == "offline-3"
         assert KEPT in linked.data["datahub"]["allowed"]
 
+    async def test_a_refusal_is_asked_about_again_before_it_is_used(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        # Declared at data.jlr.com and then restarted: the old refusal would
+        # leave position out for the whole of the first session.
+        first = DataHubLink(hass, linked)
+        hub.datahub.ev_result = ev_answer("09:00")
+        await first._async_read_status()
+        await first._async_probe_location()  # refused, the fake's default
+        assert linked.data["datahub"]["allowed"] == {
+            KEPT: {"ev": True, "position": False}
+        }
+        link = DataHubLink(hass, linked)
+        hub.datahub.ev_result = ev_answer("09:00")
+        hub.datahub.location_result = LOCATED
+        asked, read = asyncio.Event(), hub.datahub.async_status
+
+        async def slow(vin: str, token: str) -> Any:
+            await asked.wait()
+            return await read(vin, token)
+
+        hub.datahub.async_status = slow
+        await link._async_access_token()
+        link.async_start()
+        await self._settle()
+        assert broker.calls == []
+        asked.set()
+        await self._settle()
+        assert broker.calls[0]["topics"] == filters(KEPT, "status", "position", "ev")
+        await link.async_stop()
+
+    async def test_one_of_two_cars_gone_is_forgotten_at_once(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # The answer for the one left has not changed, and only a change was
+        # ever written, so the one gone stayed.
+        link = DataHubLink(hass, linked)
+        hub.datahub.tokens.vehicles = [KEPT, SOLD]
+        hub.datahub.location_result = [LOCATED, LOCATED]
+        await link._async_access_token()
+        await link._async_probe_location()
+        assert set(linked.data["datahub"]["allowed"]) == {KEPT, SOLD}
+        hub.datahub.tokens.vehicles = [KEPT]
+        link._tokens = None
+        await link._async_access_token()
+        assert linked.data["datahub"]["allowed"] == {KEPT: {"position": True}}
+        assert set(link._allowed) == {KEPT}
+
     async def test_a_car_gone_from_the_link_is_forgotten(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
@@ -3390,6 +3455,30 @@ class TestPositionPerCar:
             *filters(KEPT, "status", "position"),
             *filters(SOLD, "status"),
         ]
+
+    async def test_position_newly_allowed_can_still_be_refused_by_the_broker(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        # The layout kept had position in its name and only status in it, so
+        # there was nothing to fall back to and the stream stopped for hours.
+        link, pause = bare_link(hass, linked, 1)
+        await link._async_probe_location()  # refused, the fake's default
+        broker.sessions += [([], "time limit"), REFUSED, ([], "time limit")]
+        await link._async_stream_once()
+        hub.datahub.location_result = LOCATED
+        link._location_due.clear()
+        await link._async_probe_location()
+        await run(link)
+        assert [c["topics"] for c in broker.calls] == [
+            filters(KEPT, "status"),
+            filters(KEPT, "status", "position"),
+            filters(KEPT, "status"),
+        ]
+        assert link._stream_after <= time.monotonic()
+        # And it is not asked for again until an answer changes.
+        broker.sessions.append(([], "time limit"))
+        await link._async_stream_once()
+        assert broker.calls[-1]["topics"] == filters(KEPT, "status")
 
     async def test_the_same_topics_are_not_asked_twice(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker

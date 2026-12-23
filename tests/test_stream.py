@@ -360,6 +360,37 @@ class TestASession:
         assert reason == "time limit"
         assert broker.received[-1][0] == 0xE0
 
+    async def test_a_subscription_never_confirmed_is_not_a_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Pings answered, so the line is up; it once ran to the time limit and
+        # was renewed as healthy, with nothing able to arrive on it.
+        monkeypatch.setattr(stream, "ANSWER_SECONDS", 0.5)
+
+        async def script(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            await broker.take(r)
+            w.write(CONNACK_OK)
+            await broker.take(r)
+            while (await broker.take(r))[0] == 0xC0:
+                w.write(bytes([0xD0, 0]))
+
+        subscribed: list[bool] = []
+        broker = Broker(script)
+        async with broker:
+            with pytest.raises(MqttError, match="subscription went unanswered") as err:
+                await session(
+                    broker,
+                    keepalive=0.1,
+                    max_seconds=2,
+                    on_subscribed=lambda: subscribed.append(True),
+                )
+        # Not a refusal: that is left for six hours.
+        assert not isinstance(err.value, MqttRejected)
+        assert subscribed == []
+        kinds = [kind for kind, _ in broker.received]
+        assert 0xC0 in kinds
+        assert kinds[-1] == 0xE0
+
     async def test_a_quiet_line_is_kept_alive_with_a_ping(self) -> None:
         async def script(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
             await broker.take(r)

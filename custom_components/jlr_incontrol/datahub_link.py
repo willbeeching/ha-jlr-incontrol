@@ -74,6 +74,7 @@ from .ranges import RangeLog
 from .redact import vehicle_label
 from .stream import (
     SUBSCRIPTION_STAGE,
+    TIME_LIMIT,
     MqttDropped,
     MqttError,
     MqttRejected,
@@ -112,9 +113,9 @@ ALPN_PORT = 443
 # The broker closes a session at one hour. Leaving at 55 minutes reconnects on
 # our schedule rather than mid-message on theirs.
 SESSION_SECONDS = 55 * 60
-# Minimum gap between connection attempts, except after a session that ran its
-# full length. The docs warn that rapid reconnects are rate-limited; this keeps
-# a broker that closes us instantly from becoming a tight loop.
+# Minimum gap between connection attempts, except after a session that ran to
+# our own time limit. The docs warn that rapid reconnects are rate-limited; this
+# keeps a broker that closes us instantly from becoming a tight loop.
 RECONNECT_FLOOR = 30.0
 RECONNECT_CEILING = 15 * 60.0
 # A session shorter than this counts as a failure for backoff purposes.
@@ -177,8 +178,6 @@ _WITHOUT_EV = {
     "each car, status and EV": "each car, status",
 }
 _WITH_EV = {base: with_ev for with_ev, base in _WITHOUT_EV.items()}
-# The layouts that gave up on position for every car.
-_WITHOUT_POSITION = ("each car, status and EV", "each car, status")
 # A displayed charge and a true charge sent this close together belong to
 # each other; see vss.current_values.
 _CHARGE_TOGETHER = 60.0
@@ -907,10 +906,14 @@ class DataHubLink:
         Only with an access token from this run, because that is what brings
         the current list of cars. One taken off the client since would be in
         every layout, and a broker that refused them all is left for hours.
+
+        A car refused position is asked about again first. Declaring it and
+        then restarting is the obvious thing to do, and the old refusal would
+        leave its position out for the whole of the first session.
         """
         return self._token_in_hand() is not None and all(
-            {"ev", "position"} <= self._allowed.get(vin, {}).keys()
-            for vin in self.vehicles
+            "ev" in answers and answers.get("position")
+            for answers in (self._allowed.get(vin, {}) for vin in self.vehicles)
         )
 
     async def async_stop(self) -> None:
@@ -1053,8 +1056,8 @@ class DataHubLink:
                     if self.stream_enabled is False:
                         self.stream_enabled = None
                     continue
-                lasted = await self._async_stream_once()
-                if lasted >= SESSION_SECONDS:
+                lasted, renewing = await self._async_stream_once()
+                if renewing:
                     # We left on schedule, so go straight back: waiting out the
                     # floor cost half a minute of stream every hour. It cannot
                     # become a tight loop, as it takes a full session to get
@@ -1184,6 +1187,11 @@ class DataHubLink:
             self._tokens = tokens
             if tokens.vehicles:
                 self.vehicles = tokens.vehicles
+                # Kept, a car taken off the link and put back would start on
+                # the answers it had before it went.
+                self._allowed = {
+                    v: a for v, a in self._allowed.items() if v in self.vehicles
+                }
             if tokens.account_id:
                 self.account_id = tokens.account_id
             self._persist(tokens)
@@ -1204,6 +1212,8 @@ class DataHubLink:
             DATAHUB_VEHICLES: self.vehicles,
             DATAHUB_ACCOUNT_ID: self.account_id,
         }
+        if DATAHUB_ALLOWED in settings:
+            updated[DATAHUB_ALLOWED] = self._allowed_to_keep()
         if updated != settings:
             self.hass.config_entries.async_update_entry(
                 self.entry, data={**self.entry.data, CONF_DATAHUB: updated}
@@ -1214,13 +1224,21 @@ class DataHubLink:
         if self._allowed.get(vin, {}).get(category) is allowed:
             return
         self._allowed.setdefault(vin, {})[category] = allowed
-        # Copies: the entry keeps what it is handed, and a shared dictionary
-        # would compare equal at the next change and never be written.
-        kept = {v: dict(a) for v, a in self._allowed.items() if v in self.vehicles}
-        settings = {**self.entry.data[CONF_DATAHUB], DATAHUB_ALLOWED: kept}
+        settings = {
+            **self.entry.data[CONF_DATAHUB],
+            DATAHUB_ALLOWED: self._allowed_to_keep(),
+        }
         self.hass.config_entries.async_update_entry(
             self.entry, data={**self.entry.data, CONF_DATAHUB: settings}
         )
+
+    def _allowed_to_keep(self) -> dict[str, dict[str, bool]]:
+        """The answers as the entry is given them.
+
+        Copies: the entry keeps what it is handed, and a shared dictionary
+        would compare equal at the next change and never be written.
+        """
+        return {vin: dict(answers) for vin, answers in self._allowed.items()}
 
     async def async_read_now(self, vin: str | None = None) -> bool:
         """One status and location read on demand, for the Refresh button.
@@ -1781,8 +1799,11 @@ class DataHubLink:
             return True
         return False
 
-    async def _async_stream_once(self) -> float:
-        """One session. Returns how long it lasted."""
+    async def _async_stream_once(self) -> tuple[float, bool]:
+        """One session. Returns how long it lasted, and whether it ran its length.
+
+        One that did is renewed at once, and shows as connected meanwhile.
+        """
         try:
             stream = await self.client.async_stream_token()
         except DataHubForbidden:
@@ -1802,7 +1823,7 @@ class DataHubLink:
                 translation_placeholders={"title": self.entry.title},
             )
             self._notify()
-            return 0.0
+            return 0.0, False
         self.stream_enabled = True
         self._stream_categories = list(stream.categories)
         ir.async_delete_issue(
@@ -1844,7 +1865,14 @@ class DataHubLink:
                             on_refused=self._on_refused,
                             max_seconds=SESSION_SECONDS,
                         )
-                        renewing = time.monotonic() - started >= SESSION_SECONDS
+                        # The reason as well as the time, which has connecting
+                        # in it: a broker that hung up seconds before the limit
+                        # looked like a full session, and was gone back to at
+                        # once.
+                        renewing = (
+                            reason == TIME_LIMIT
+                            and time.monotonic() - started >= SESSION_SECONDS
+                        )
                     except MqttDropped as err:
                         last_error = err
                         self.stats["last_rejection"] = f"{login.label}, {shape}: {err}"
@@ -1894,7 +1922,7 @@ class DataHubLink:
                     _LOGGER.debug(
                         "Data Hub stream session ended after %.0fs: %s", lasted, reason
                     )
-                    return lasted
+                    return lasted, renewing
                 if not login_refused:
                     # Either every layout failed with a login the broker
                     # accepted, so another login could only do worse, or the
@@ -1918,13 +1946,16 @@ class DataHubLink:
         works is kept. Kept by what it is without "ev", so that a car whose EV
         endpoint answers later gets it at the next session.
 
-        A layout without position is given up when JLR's answers on position
-        change: one car refused had cost every car its position, and leaving
-        that car out may be all it takes.
+        The layout is chosen afresh when JLR's answers on position change. One
+        car refused had cost every car its position, and leaving that car out
+        may be all it takes. And one that had worked with no car's position in
+        it was kept as the layout with position: the first car allowed it was
+        then asked for with nothing to fall back to, and a broker that refused
+        it left the stream off for six hours.
         """
         layouts = self._all_topic_sets(account)
         position = set(self._position_cars())
-        if self._shape in _WITHOUT_POSITION and position != self._shape_position:
+        if position != self._shape_position:
             self._shape = None
         if self._shape is None:
             self._shape_position = position
