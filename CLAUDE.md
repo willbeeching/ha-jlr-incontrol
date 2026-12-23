@@ -242,7 +242,8 @@ the user-facing detail; what matters when changing the code:
   and location reads, failed or not, to know which cars to ask for, unless the
   entry's `allowed` has an answer for every car from an earlier run, and none of
   them refused position (declaring a car and restarting would otherwise start on
-  the old refusal). It is pruned with the vehicle list. `allowed`
+  the old refusal). It is pruned with the vehicle list, and an answer
+  that arrives for a car already gone is not kept. `allowed`
   only chooses topics: never load it into `self.ev`, which holds back a first
   status without battery data, and do not store the working layout with it, as
   one refusal would then outlive every restart. Position is left out per car
@@ -312,6 +313,11 @@ the user-facing detail; what matters when changing the code:
   clock and widens the slack to its unit, since the car may be up to that
   much past it; one to the metre, or one that moves the odometer, resets the
   slack to its own unit. Nothing held or nothing fitting waits for REST.
+  An odometer less than a mile below the one on show is that one rounded down:
+  what is shown stays, so the sensor never dips, but the lower figure is held
+  beside it (`placed`) and the next is judged against that. Judged against the
+  one shown, REST's own 1,000 km was too far below 622 miles, and became 1,000
+  miles in review of #82.
   Non-finite numbers ("NaN", "1e400") are dropped before any
   arithmetic: they raised in rounding and closed the stream session. Ranges
   are not trustworthy either: a Range Rover Sport PHEV

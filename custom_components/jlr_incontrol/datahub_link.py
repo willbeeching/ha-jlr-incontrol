@@ -594,15 +594,20 @@ def _place_odometer(
     return metres, scale, gap > 0
 
 
-def _only_rounded_down(read: Any, held: Any) -> bool:
-    """Whether REST's odometer is the held one, rounded further down.
+def _only_rounded_down(reading: Any, shown: Any) -> bool:
+    """Whether an odometer is the one on show, rounded further down.
 
     REST gives some cars whole kilometres where the stream gave whole miles. A
     Range Rover Sport streamed 726 miles, REST answered 1,168 km, which is
     725.8, and the sensor went back a mile. Less than a mile, the coarsest unit
     either sends, is rounding; any more is a correction, and REST's to make.
+
+    Only what is shown is kept. The lower figure is held beside it as
+    ``placed``, and the next streamed reading is judged against that: judged
+    against the one shown, REST's own 1,000 km was too far below 622 miles to
+    be the same distance, and was taken as 1,000 miles, 608 km on.
     """
-    number, odometer = _finite(read), _finite(held)
+    number, odometer = _finite(reading), _finite(shown)
     if number is None or odometer is None:
         return False
     return 0 < odometer - number < _MILE_METRES
@@ -1238,7 +1243,13 @@ class DataHubLink:
             )
 
     def _note_allowed(self, vin: str, category: str, allowed: bool) -> None:
-        """Keep JLR's answer for the next start, when it has changed."""
+        """Keep JLR's answer for the next start, when it has changed.
+
+        Not one for a car taken off the link while it was being asked about:
+        the answer came after the car was forgotten, and brought it back.
+        """
+        if vin not in self.vehicles:
+            return
         if self._allowed.get(vin, {}).get(category) is allowed:
             return
         self._allowed.setdefault(vin, {})[category] = allowed
@@ -1256,7 +1267,11 @@ class DataHubLink:
         Copies: the entry keeps what it is handed, and a shared dictionary
         would compare equal at the next change and never be written.
         """
-        return {vin: dict(answers) for vin, answers in self._allowed.items()}
+        return {
+            vin: dict(answers)
+            for vin, answers in self._allowed.items()
+            if vin in self.vehicles
+        }
 
     async def async_read_now(self, vin: str | None = None) -> bool:
         """One status and location read on demand, for the Refresh button.
@@ -1722,13 +1737,12 @@ class DataHubLink:
             ):
                 self._battery_streamed.get(vin, set()).discard(name)
             if name == _ODOMETER and _only_rounded_down(value, held.get("value")):
-                # As a streamed one that confirms it in whole kilometres: the
-                # car may be up to one past the held figure.
-                slack = max(1000.0, held.get("slack", 1.0))
+                # Rounded, so the car may be that much past REST's figure.
                 signals[name] = {
                     "value": held["value"],
                     "time": snapshot,
-                    "slack": slack,
+                    "placed": value,
+                    "slack": _MILE_METRES,
                 }
                 continue
             signals[name] = {"value": value, "time": snapshot}
@@ -2223,7 +2237,10 @@ class DataHubLink:
                 since = last.get("since", last.get("time"))
                 elapsed = (when - since).total_seconds() if when and since else None
                 placement = _place_odometer(
-                    value, last.get("value"), elapsed, last.get("slack", 1.0)
+                    value,
+                    last.get("placed", last.get("value")),
+                    elapsed,
+                    last.get("slack", 1.0),
                 )
                 if placement is None:
                     value = _UNCONVERTIBLE
@@ -2243,6 +2260,9 @@ class DataHubLink:
                     if not moved_on and scale != 1.0:
                         slack = max(scale, last.get("slack", 1.0))
                     odometer_set = {"since": when, "slack": slack}
+                    if _only_rounded_down(value, last.get("value")):
+                        odometer_set["placed"] = value
+                        value = last["value"]
             else:
                 value = _in_rest_units(name, value, unit)
             if value is _UNCONVERTIBLE:

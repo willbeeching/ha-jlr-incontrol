@@ -1446,6 +1446,31 @@ class TestStreamedDistances:
         assert seen[-1]["ODOMETER_MILES"] == miles
         assert link.signals[KEPT][name]["time"].day == 17
 
+    async def test_what_is_kept_on_show_is_not_what_the_next_is_judged_by(
+        self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
+    ) -> None:
+        # A parked car. Judged against the 622 miles on show, REST's own 1,000
+        # km was just too far below to be the same distance, and three hours
+        # on it passed as 1,000 miles.
+        hub.datahub.status_result["timestamp"] = "2026-11-07T09:00:00Z"
+        seen = await self.held_at(hass, link, hub, 1000000)
+        name = "Vehicle.TraveledDistance"
+        link._on_message(TOPIC, in_unit(name, "2026-11-07T09:01:00Z", 622, "km"))
+        assert seen[-1]["ODOMETER_METER"] == "1001012"
+        hub.datahub.status_result["timestamp"] = "2026-11-07T09:02:00Z"
+        await link._async_read_status()
+        for when, value in (
+            ("12:05:00", 1000),
+            ("15:00:00", 1000),
+            ("18:00:00", 621),
+            ("21:00:00", 622),
+        ):
+            link._on_message(TOPIC, in_unit(name, f"2026-11-07T{when}Z", value, "km"))
+            assert seen[-1]["ODOMETER_METER"] == "1001012"
+        # And it moves on with the car.
+        link._on_message(TOPIC, in_unit(name, "2026-11-07T21:30:00Z", 1002, "km"))
+        assert seen[-1]["ODOMETER_METER"] == "1002000"
+
     async def test_the_odometer_moves_on_after_a_read_rounded_down(
         self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
     ) -> None:
@@ -3515,6 +3540,47 @@ class TestTheAnswersAreRemembered:
         await link._async_access_token()
         assert linked.data["datahub"]["allowed"] == {KEPT: {"position": True}}
         assert set(link._allowed) == {KEPT}
+
+    @pytest.mark.parametrize("asked", ["async_location", "async_ev"])
+    async def test_an_answer_that_comes_after_its_car_has_gone_is_not_kept(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        asked: str,
+    ) -> None:
+        link = DataHubLink(hass, linked)
+        hub.datahub.tokens.vehicles = [KEPT, SOLD]
+        token = await link._async_access_token()
+        hub.datahub.location_result = LOCATED
+        hub.datahub.ev_result = ev_answer("09:00")
+        waiting, answer = asyncio.Event(), asyncio.Event()
+        ask = getattr(hub.datahub, asked)
+
+        async def slow(vin: str, token: str) -> Any:
+            if vin == SOLD:
+                waiting.set()
+                await answer.wait()
+            return await ask(vin, token)
+
+        setattr(hub.datahub, asked, slow)
+        reading = asyncio.ensure_future(
+            link._async_probe_location()
+            if asked == "async_location"
+            else link._async_read_ev(SOLD, token)
+        )
+        await waiting.wait()
+        # Taken off at data.jlr.com, which the next token says.
+        hub.datahub.tokens.vehicles = [KEPT]
+        link._tokens = None
+        await link._async_access_token()
+        answer.set()
+        await reading
+        assert SOLD not in link._allowed
+        assert SOLD not in linked.data["datahub"].get("allowed", {})
+        # Nor is it written back by the next change to the car that is left.
+        link._note_allowed(KEPT, "position", False)
+        assert set(linked.data["datahub"]["allowed"]) == {KEPT}
 
     async def test_a_car_gone_from_the_link_is_forgotten(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
