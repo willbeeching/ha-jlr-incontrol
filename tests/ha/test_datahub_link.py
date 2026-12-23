@@ -1704,6 +1704,22 @@ class TestWhatTheBrokerReallySends:
         assert link.stats["fresh"] == 1
         assert link.stats["unread"] == 0
 
+    async def test_the_boot_lock_follows_the_streams_own_words(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # REST says TRUE and FALSE. The stream's words went untranslated, and
+        # the boot lock read unknown until the next read.
+        statuses: list[dict[str, str]] = []
+        link = DataHubLink(hass, linked, on_status=lambda _, s, _t: statuses.append(s))
+        await link._async_read_status()
+        assert statuses[-1]["DOOR_BOOT_LOCK_STATUS"] == "LOCKED"
+        for minute, word in enumerate(("UNLOCKED", "LOCKED")):
+            sent = sent_by_broker(
+                "Vehicle.Body.Trunk.Rear.IsLocked", word, f"2026-11-07T10:0{minute}:00Z"
+            )
+            link._on_message(TOPIC, json.dumps([sent]).encode())
+            assert statuses[-1]["DOOR_BOOT_LOCK_STATUS"] == word
+
     async def test_an_epoch_time_and_a_fractional_number_are_read(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
