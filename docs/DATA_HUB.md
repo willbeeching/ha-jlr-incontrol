@@ -1,7 +1,8 @@
 # JLR Data Hub
 
 JLR publish an official API for owners, the **JLR Data Hub**, under the EU Data Act. It is
-documented at [developer.jlr.com](https://developer.jlr.com/docs/getting-started). Despite the EU
+documented at [developer.jlr.com](https://developer.jlr.com/docs/getting-started), with the
+endpoints in the [API reference](https://developer.jlr.com/api). Despite the EU
 origin it is not limited to the UK and EU: an owner in Canada has it working with location, the
 car declared as outside the UK and the EU, and an owner in Australia has it working too. If
 data.jlr.com lists your cars, it should work wherever you are.

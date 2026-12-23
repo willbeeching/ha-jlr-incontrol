@@ -161,9 +161,9 @@ Re-deriving these has cost days. They are documented at length in
 
 ## The JLR Data Hub
 
-JLR's documented owner API (developer.jlr.com), and since 3.0.0 the only
-source. The reverse-engineered InControl connection (`api.py`, `auth.py`,
-`portal.py`, `telemetry.py`) was removed in 3.0.0, as announced in the 2.1.2
+JLR's documented owner API (developer.jlr.com; the API reference is at
+https://developer.jlr.com/api), and since 3.0.0 the only source. The
+reverse-engineered InControl connection (`api.py`, `auth.py`, `portal.py`, `telemetry.py`) was removed in 3.0.0, as announced in the 2.1.2
 release notes for 1 December 2026; 2.1.x is the last line with it, and it is
 in git history from there. It is not coming back: its vehicle endpoints sit
 behind JLR's app attestation, and the Data Hub is the owner API JLR document.
