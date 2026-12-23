@@ -5,10 +5,12 @@ different causes.
 
 Before filing anything: **Settings → Devices & Services → Jaguar Land Rover InControl → ⋮ →
 Download diagnostics**. VIN, registration, nickname, colour, IMEI, telematics serial, coordinates,
-email addresses and the Data Hub account are all redacted, so it is safe to attach to a public issue.
+email addresses and the Data Hub account are all redacted. Please still look through the file before
+you post it, as an issue is public.
 Each car appears as `vehicle_` and six characters that mean nothing outside your own Home Assistant.
 What stays is what a fault is found by: the model and year, the car's readings, its climate and
-departure timers, and when it last reported. Home Assistant itself adds a list of your other custom
+departure timers, and when it last reported. The timers and report times can say when you are usually
+out, so remove those if you would rather not share them. Home Assistant itself adds a list of your other custom
 integrations.
 
 ---

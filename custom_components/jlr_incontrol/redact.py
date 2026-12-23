@@ -104,8 +104,12 @@ _COORDINATE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Shorter than this, a known value is as likely to be part of something else.
+# Shorter than this, a known value is as likely to be part of something else,
+# and is taken out only as a word of its own.
 _KNOWN_LENGTH = 5
+# And only from text with more in it than one reading, time or name: a plate of
+# two digits is also a tyre pressure, and the minutes of a report's time.
+_BARE_RE = re.compile(r"[\w.:+-]*")
 
 # What vehicle labels are keyed with. Random until setup gives this
 # installation's own, so that there is never a label without a key.
@@ -166,23 +170,30 @@ def scrub_known(value: Any, known: Iterable[Any]) -> Any:
 
     For identifiers with no shape to go by, such as an account id or a plate,
     where they turn up under a key that does not name them: an error body.
+    A plate can be two characters long, and those were once let through.
     """
     # Longest first, so that one inside another does not leave the rest of it.
-    texts = sorted(
-        {t for k in known if k and len(t := str(k)) >= _KNOWN_LENGTH},
-        key=len,
-        reverse=True,
-    )
+    texts = sorted({str(k).strip() for k in known if k} - {""}, key=len, reverse=True)
     if not texts:
         return value
-    pattern = re.compile("|".join(re.escape(t) for t in texts), re.IGNORECASE)
+    long = [re.escape(t) for t in texts if len(t) >= _KNOWN_LENGTH]
+    words = [rf"(?<!\w){re.escape(t)}(?!\w)" for t in texts if len(t) < _KNOWN_LENGTH]
+    anywhere = re.compile("|".join(long), re.IGNORECASE) if long else None
+    in_text = re.compile("|".join(words), re.IGNORECASE) if words else None
+
+    def clean(text: str) -> str:
+        if anywhere:
+            text = anywhere.sub(REDACTED, text)
+        if in_text and not _BARE_RE.fullmatch(text):
+            text = in_text.sub(REDACTED, text)
+        return text
 
     def walk(item: Any) -> Any:
         if isinstance(item, dict):
             return {walk(k): walk(v) for k, v in item.items()}
         if isinstance(item, (list, tuple)):
             return [walk(i) for i in item]
-        return pattern.sub(REDACTED, item) if isinstance(item, str) else item
+        return clean(item) if isinstance(item, str) else item
 
     return walk(value)
 

@@ -27,6 +27,11 @@ OTHER_VIN = "SADHA2B14M1617505"
 
 
 class TestVehicleLabel:
+    @pytest.fixture(autouse=True)
+    def fixed_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Random until setup, and a label can end in a VIN's digits by chance.
+        monkeypatch.setattr(redact, "_label_key", b"a key for these tests")
+
     def test_is_stable_for_a_car(self) -> None:
         assert vehicle_label(VIN) == vehicle_label(VIN)
 
@@ -46,8 +51,7 @@ class TestVehicleLabel:
         # number to guess.
         assert vehicle_label(VIN) != (f"vehicle_{sha256(VIN.encode()).hexdigest()[:6]}")
 
-    def test_is_the_installation_s_own(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(redact, "_label_key", b"")
+    def test_is_the_installation_s_own(self) -> None:
         set_label_key("one")
         first = vehicle_label(VIN)
         set_label_key("two")
@@ -173,6 +177,33 @@ class TestKnownValues:
 
     def test_the_longest_goes_first(self) -> None:
         assert scrub_known("acct-12345-eu", ["12345", "acct-12345-eu"]) == REDACTED
+
+    @pytest.mark.parametrize(
+        "text",
+        ["No match for A1 today", "a1: not found", '{"plate":"A1"}', "for (A1)."],
+    )
+    def test_a_short_plate_goes_from_text(self, text: str) -> None:
+        cleaned = scrub_known({"last_error": text}, ["A1"])["last_error"]
+        assert "a1" not in cleaned.lower()
+        assert REDACTED in cleaned
+
+    @pytest.mark.parametrize(
+        "text", ["code A12 for BA1 and DATA1", "no answer from A_A1", "A11 and 1A1"]
+    )
+    def test_a_short_plate_inside_a_word_is_left(self, text: str) -> None:
+        assert scrub_known(text, ["A1"]) == text
+
+    @pytest.mark.parametrize(
+        "reading", ["23", "2.3", "23.5", "2026-12-23T10:23:00+00:00", "Tyre.23"]
+    )
+    def test_a_short_plate_does_not_take_a_reading(self, reading: str) -> None:
+        # Two digits are a plate in places, and readings are text here.
+        assert scrub_known({"TYRE": reading}, ["23"]) == {"TYRE": reading}
+
+    def test_short_and_long_go_together(self) -> None:
+        assert scrub_known("A1 on acct-12345", ["acct-12345", "A1"]) == (
+            f"{REDACTED} on {REDACTED}"
+        )
 
     def test_one_missing_or_too_short_to_tell_takes_nothing(self) -> None:
         assert scrub_known({"model": "Range"}, [None, "", "ang"]) == {"model": "Range"}

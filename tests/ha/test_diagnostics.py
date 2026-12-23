@@ -91,6 +91,25 @@ class TestNothingIdentifyingGetsOut:
             assert secret not in text
         assert "refused" in text
 
+    async def test_nor_is_a_plate_of_two_characters(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        loaded: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        (vehicle,) = entry.runtime_data.data["vehicles"].values()
+        vehicle["attributes"]["registrationNumber"] = "A1"
+        monkeypatch.setattr(
+            entry.runtime_data.datahub,
+            "diagnostics",
+            lambda: {"stats": {"last_error": "No match for A1 today, code A12"}},
+        )
+        found = await async_get_config_entry_diagnostics(hass, entry)
+        assert found["datahub"]["stats"]["last_error"] == (
+            "No match for **REDACTED** today, code A12"
+        )
+
     async def test_the_label_is_the_same_after_a_restart(
         self, hass: HomeAssistant, entry: MockConfigEntry, loaded: Doubles
     ) -> None:
