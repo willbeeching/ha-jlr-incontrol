@@ -312,7 +312,9 @@ the user-facing detail; what matters when changing the code:
   none passed. A whole km or mile that confirms the held figure restarts the
   clock and widens the slack to its unit, since the car may be up to that
   much past it; one to the metre, or one that moves the odometer, resets the
-  slack to its own unit. Nothing held or nothing fitting waits for REST.
+  slack to its own unit. Nothing held or nothing fitting waits for REST, and so
+  does a reading that another scale puts nearer but behind: 1000 was 1,012 m
+  behind 622 miles, too far to be the same, and passed as 1,000 miles.
   An odometer less than a mile below the one on show is that one rounded down:
   what is shown stays, so the sensor never dips, but the lower figure is held
   beside it (`placed`) and the next is judged against that. Judged against the
@@ -346,7 +348,10 @@ the user-facing detail; what matters when changing the code:
   km and miles, and the km is shown with no REST needed (`_both_units`). Taken
   for two reports, they kept its unit unknown for good. Two figures for one time
   that are not one distance are still passed over. While any such pair is held
-  (`in_both`), one alone waits for its other half or REST, except nought.
+  (`in_both`), one alone waits for its other half or REST, except nought. Before
+  one is, nothing says that a second is coming, so one alone is held off show for
+  `OTHER_UNIT_SECONDS`: 400 km read 643.7 for as long as its 249 miles took. Its
+  charging rate comes twice too, labelled `km/hr`, km first (#85).
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;

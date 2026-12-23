@@ -12,8 +12,10 @@ import asyncio
 import contextlib
 import json
 import logging
+import random
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from itertools import permutations
 from typing import Any
 
@@ -1000,6 +1002,21 @@ class TestRefresh:
         assert KEPT not in link._read_in_full
 
 
+@pytest.fixture
+def no_other_unit_comes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wait for a range in its other unit, over as soon as it begins.
+
+    For what is shown once it is. The wait itself is timed on the sensor, in
+    test_datahub_source.
+    """
+
+    def over(hass: HomeAssistant, delay: float, action: Any) -> Callable[[], None]:
+        action(None)
+        return lambda: None
+
+    monkeypatch.setattr(datahub_link, "async_call_later", over)
+
+
 def in_unit(name: str, when: str, value: Any, unit: str | None) -> bytes:
     """A streamed signal in the broker's own shape, numbers as text."""
     return json.dumps(
@@ -1016,6 +1033,7 @@ def in_unit(name: str, when: str, value: Any, unit: str | None) -> bytes:
     ).encode()
 
 
+@pytest.mark.usefixtures("no_other_unit_comes")
 class TestStreamedDistances:
     """The stream says its own unit, and it is not always REST's.
 
@@ -1471,6 +1489,64 @@ class TestStreamedDistances:
         link._on_message(TOPIC, in_unit(name, "2026-11-07T21:30:00Z", 1002, "km"))
         assert seen[-1]["ODOMETER_METER"] == "1002000"
 
+    @pytest.mark.parametrize("rest_last", [False, True])
+    @pytest.mark.parametrize("later", [1000, 1000.4, 999])
+    async def test_a_nearer_scale_behind_beats_a_far_one_ahead(
+        self,
+        hass: HomeAssistant,
+        link: DataHubLink,
+        hub: Doubles,
+        rest_last: bool,
+        later: float,
+    ) -> None:
+        # The same parked car, whichever of REST and the 622 miles comes last.
+        # With the miles last, 1,000 km was 12 metres too far behind them to be
+        # the same distance, and as 1,000 miles there had been time to drive it.
+        hub.datahub.status_result["timestamp"] = "2026-11-07T09:00:00Z"
+        seen = await self.held_at(hass, link, hub, 1000000)
+        name = "Vehicle.TraveledDistance"
+        link._on_message(TOPIC, in_unit(name, "2026-11-07T09:01:00Z", 622, "km"))
+        if rest_last:
+            hub.datahub.status_result["timestamp"] = "2026-11-07T09:02:00Z"
+            await link._async_read_status()
+        for when in ("12:05:00", "23:00:00"):
+            link._on_message(TOPIC, in_unit(name, f"2026-11-07T{when}Z", later, "km"))
+            assert seen[-1]["ODOMETER_METER"] == "1001012"
+        # A drive is still taken, in either unit.
+        link._on_message(TOPIC, in_unit(name, "2026-11-07T23:30:00Z", 1030, "km"))
+        assert seen[-1]["ODOMETER_METER"] == "1030000"
+        link._on_message(TOPIC, in_unit(name, "2026-11-07T23:59:00Z", 650, "km"))
+        assert seen[-1]["ODOMETER_MILES"] == "650"
+
+    @pytest.mark.parametrize("rounding", [0.0, 0.5, 0.999], ids=["down", "near", "up"])
+    async def test_the_odometer_never_leaps_however_it_is_rounded(
+        self, hass: HomeAssistant, link: DataHubLink, hub: Doubles, rounding: float
+    ) -> None:
+        # A nearly new car, where 1,000 can be km or miles, sending every unit.
+        name = "Vehicle.TraveledDistance"
+        for seed in range(40):
+            rng = random.Random(seed)
+            link.signals.clear()
+            now = datetime(2026, 11, 7, 9, tzinfo=UTC)
+            metres = rng.uniform(5e5, 1.6e6)
+            for step in range(40):
+                gap = rng.choice([2, 60, 900, 3600, 3 * 3600, 12 * 3600])
+                now += timedelta(seconds=gap)
+                if rng.random() < 0.25:
+                    metres += rng.uniform(0, min(gap, 5400) * 30)
+                if step == 0 or rng.random() < 0.3:
+                    status = hub.datahub.status_result
+                    status["timestamp"] = now.isoformat()
+                    status["Vehicle"]["TraveledDistance"] = metres // 1000 * 1000
+                    await link._async_read_status()
+                else:
+                    scale = rng.choice([1609.344, 1000.0, 1.0])
+                    up = rounding if scale > 1000 else 0
+                    sent = int(metres / scale + up)
+                    link._on_message(TOPIC, in_unit(name, now.isoformat(), sent, "km"))
+                held = float(link.signals[KEPT][name]["value"])
+                assert held < metres + 1700, (seed, step)
+
     async def test_the_odometer_moves_on_after_a_read_rounded_down(
         self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
     ) -> None:
@@ -1562,6 +1638,7 @@ class TestStreamedDistances:
         assert seen[-1]["FUEL_LEVEL_PERC"] == "55"
 
 
+@pytest.mark.usefixtures("no_other_unit_comes")
 class TestStreamedRanges:
     """A range labelled km, in the unit the car turns out to send (ranges.py)."""
 

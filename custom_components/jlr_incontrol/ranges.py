@@ -89,6 +89,9 @@ class RangeLog:
         # Whether any held came in km and again in miles. One alone may then be
         # either, whatever unit had been learned.
         self.in_both = False
+        # Streamed times that may be half of a pair, whose other half has not
+        # had time to come. Nothing is shown by them yet.
+        self._held_back: set[datetime] = set()
 
     @property
     def unsettled(self) -> bool:
@@ -101,8 +104,37 @@ class RangeLog:
         if self.unsettled:
             return True
         now = self.shown()
-        streamed = max((*self._sent, *self._labelled), default=None)
+        # One held back waits for its other half, a matter of seconds.
+        streamed = max(({*self._sent, *self._labelled} - self._held_back), default=None)
         return streamed is not None and (now is None or streamed > now[1])
+
+    def has_streamed(self, when: datetime) -> bool:
+        """Whether a figure in doubt has come for this time."""
+        return when in self._sent
+
+    def is_alone(self, when: datetime) -> bool:
+        """Whether a time has one streamed figure, which may be half of two.
+
+        Not once the car is known to send both, when one alone is not shown at
+        all, nor where a figure right in km settles it. Nor nought, the same in
+        either unit.
+        """
+        figures = self._sent.get(when, [])
+        return (
+            not self.in_both
+            and len(figures) == 1
+            and figures[0] != 0
+            and when not in self._read
+            and self._right(when) is None
+        )
+
+    def hold(self, when: datetime) -> None:
+        """Keep a figure that is alone off show until ``release``."""
+        self._held_back.add(when)
+
+    def release(self, when: datetime) -> None:
+        """Let a figure be shown alone: no other has come for its time."""
+        self._held_back.discard(when)
 
     def streamed(self, when: datetime, figure: float) -> None:
         """A streamed figure whose unit is in doubt."""
@@ -208,7 +240,7 @@ class RangeLog:
                 return km, when
             if (km := _both_units(self._sent.get(when, []))) is not None:
                 return km, when
-            if len(self._sent.get(when, ())) == 1:
+            if len(self._sent.get(when, ())) == 1 and when not in self._held_back:
                 km = self._learned(self._sent[when][0])
                 if km is not None:
                     return km, when

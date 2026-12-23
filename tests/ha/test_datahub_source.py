@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import time
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -21,8 +22,10 @@ from doubles import KEPT, Doubles, FakeDataHub  # noqa: E402
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
+from homeassistant.util import dt as dt_util  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
+    async_fire_time_changed,
 )
 
 from custom_components.jlr_incontrol import datahub_link  # noqa: E402
@@ -136,11 +139,66 @@ class TestStatusFromTheDataHub:
         status["Vehicle"]["Powertrain"]["FuelSystem"]["Range"] = 500
         await link._async_read_status()
         assert await state_after("10:00:00", learned) == 500
-        await state_after("10:10:00", 400)
-        assert await state_after("10:10:00", 249) == 400
+        # Nothing about the very first says that another is coming.
+        first, second = order
+        assert await state_after("10:10:00", first) == 500
+        # Nor does the same one again, which JLR do send.
+        assert await state_after("10:10:00", first) == 500
+        assert await state_after("10:10:00", second) == 400
+        assert link._range_waits == {}
         for clock in ("10:20:00", "10:30:00"):
             for figure in order:
                 assert await state_after(clock, figure) == 400
+
+    @pytest.mark.parametrize(
+        ("learned", "sent", "km"), [(311, 249, 400.7), (500, 400, 400)]
+    )
+    async def test_a_range_sent_in_one_unit_is_shown_after_a_short_wait(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        on_datahub: Doubles,
+        learned: int,
+        sent: int,
+        km: float,
+    ) -> None:
+        link = entry.runtime_data.datahub
+
+        async def stream(clock: str, figure: int) -> float:
+            signal = {
+                "name": "Vehicle.Powertrain.FuelSystem.Range",
+                "timestamp": f"2026-11-07T{clock}Z",
+                "value": figure,
+                "unit": "km",
+            }
+            link._on_message(
+                f"account/acct-1/vehicles/{KEPT}/status", json.dumps(signal).encode()
+            )
+            await hass.async_block_till_done()
+            return float(hass.states.get("sensor.test_car_fuel_range").state)
+
+        status = on_datahub.datahub.status_result
+        status["timestamp"] = "2026-11-07T10:00:00Z"
+        status["Vehicle"]["Powertrain"]["FuelSystem"]["Range"] = 500
+        await link._async_read_status()
+        await stream("10:00:00", learned)
+        assert await stream("10:10:00", sent) == 500
+        async_fire_time_changed(
+            hass,
+            dt_util.utcnow() + timedelta(seconds=datahub_link.OTHER_UNIT_SECONDS + 1),
+        )
+        await hass.async_block_till_done()
+        shown = hass.states.get("sensor.test_car_fuel_range")
+        assert float(shown.state) == pytest.approx(km, abs=0.1)
+        assert link._range_waits == {}
+        # The same again is no news, and does not take it off show.
+        assert await stream("10:10:00", sent) == pytest.approx(km, abs=0.1)
+        # One still waiting when the link stops is let go of: the test harness
+        # fails a timer left behind.
+        await stream("10:20:00", sent - 9)
+        assert link._range_waits
+        await link.async_stop()
+        assert link._range_waits == {}
 
     async def test_readings_count_as_live_while_the_link_is_healthy(
         self, hass: HomeAssistant, entry: MockConfigEntry, on_datahub: Doubles
@@ -435,6 +493,7 @@ class TestTheStatusTimer:
         self._fresh(link, self.CHARGING, True, "2026-11-07T11:00Z")
         self._fresh(link, name, value, when)
         assert await self._wait(link, pause) == datahub_link.STATUS_INTERVAL_UNPROVEN
+        await link.async_stop()
 
     async def test_the_shown_signal_must_stream_once_the_car_sends_it(
         self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
@@ -1234,9 +1293,6 @@ class TestRepairsAnOwnerCanAct:
         hub: Doubles,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from datetime import timedelta
-
-        from homeassistant.util import dt as dt_util
 
         link, _ = bare(hass, entry, 1)
         monkeypatch.setattr(

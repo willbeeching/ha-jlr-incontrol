@@ -41,6 +41,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 from homeassistant.util.ssl import client_context
 
@@ -499,6 +500,10 @@ _UNIT_METRES = {
     **dict.fromkeys(("mi", "mile", "miles"), _KM_PER_MILE * 1000),
 }
 _MILE_METRES = _KM_PER_MILE * 1000
+# How long a streamed range waits for the same one in the other unit. Some cars
+# send each in km and in miles, and nothing in the first of the two says that
+# there is another: 400 km was shown as 643.7 until its 249 miles came.
+OTHER_UNIT_SECONDS = 10.0
 _CHARGE_RATE = "Vehicle.Powertrain.TractionBattery.Charging.ChargeRate"
 _UNCONVERTIBLE = object()
 
@@ -561,6 +566,12 @@ def _place_odometer(
     that ticked the odometer over, or confirmed it, is up to a mile behind
     the car, and a precise reading a moment later may be that far ahead.
 
+    None of which is taken when another scale puts the reading nearer, only
+    behind: that is the one it was sent in, by a car whose figures disagree by
+    more than a rounding. With 622 miles held, 1,001.012 km, a streamed 1000
+    was 12 metres too far behind to be the same distance in kilometres, and
+    three hours on passed as 1,000 miles, 608 km ahead.
+
     Returns the metres, the scale the reading was taken in, and whether it
     moved the odometer on rather than confirming the held figure; None when
     no scale fits, or there is nothing held to place it against: the held
@@ -571,6 +582,7 @@ def _place_odometer(
         return None
     driven = max(elapsed or 0.0, 0.0) * _ODOMETER_SPEED
     fits: list[tuple[float, float, int]] = []
+    behind = math.inf
     for scale in _ODOMETER_SCALES:
         metres = number * scale
         if not math.isfinite(metres):
@@ -589,9 +601,13 @@ def _place_odometer(
             fits.append((0.0, scale, round(odometer)))
         elif odometer < placed <= odometer + ahead:
             fits.append((placed - odometer, scale, placed))
+        elif placed < odometer:
+            behind = min(behind, odometer - placed)
     if not fits:
         return None
     gap, scale, metres = min(fits)
+    if gap > behind:
+        return None
     return metres, scale, gap > 0
 
 
@@ -878,6 +894,8 @@ class DataHubLink:
         # Each car's distances, as streamed and as read, and which unit the
         # stream turns out to send them in.
         self._ranges: dict[str, dict[str, RangeLog]] = {}
+        # What ends each wait for a range in its other unit.
+        self._range_waits: dict[tuple[str, str, datetime], CALLBACK_TYPE] = {}
         self._status_refused: set[str] = set()
         self._ev_due: dict[str, float] = {}
         # Consecutive transient failures per car, so a permanent one is said
@@ -963,6 +981,9 @@ class DataHubLink:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
         self._task = self._status_task = self._journey_task = None
+        for cancel in self._range_waits.values():
+            cancel()
+        self._range_waits.clear()
         self._set_connected(False)
 
     @property
@@ -2348,10 +2369,13 @@ class DataHubLink:
     def _streamed_range(
         self, vin: str, name: str, item: dict[str, Any], when: datetime
     ) -> bool:
-        """Take in a streamed range. True if its time is now the one shown.
+        """Take in a streamed range. True if it is the one to show.
 
         A label of km may mean miles, and so may none. Any other has not been
         wrong. What is not a number says nothing, and is left out.
+
+        One that would be shown in a unit learned earlier is shown only once
+        there has been time for the same one in the other unit to follow.
         """
         unit, value = item.get("unit"), item.get("value")
         doubtful = not unit or _labelled_km(unit)
@@ -2359,10 +2383,34 @@ class DataHubLink:
         if number is None:
             return False
         log = self._range(vin, name)
+        # A redelivery has had its wait: waiting again took it off show.
+        new = doubtful and not log.has_streamed(when)
         (log.streamed if doubtful else log.labelled)(when, number)
+        shown = log.shown()
+        alone = log.is_alone(when)
+        if new and alone:
+            log.hold(when)
+            self._range_waits[vin, name, when] = async_call_later(
+                self.hass,
+                OTHER_UNIT_SECONDS,
+                partial(self._range_came_alone, vin, name, when),
+            )
+        elif not alone and (cancel := self._range_waits.pop((vin, name, when), None)):
+            # Another has come. Not the same one again, which says nothing.
+            cancel()
+            log.release(when)
         self._show_range(vin, name)
-        shown: datetime | None = self.signals.get(vin, {}).get(name, {}).get("time")
-        return shown == when
+        return shown is not None and shown[1] == when
+
+    @callback
+    def _range_came_alone(self, vin: str, name: str, when: datetime, _: Any) -> None:
+        """No other unit followed, so it is shown in the one learned."""
+        self._range_waits.pop((vin, name, when), None)
+        self._range(vin, name).release(when)
+        before = self.signals.get(vin, {}).get(name)
+        self._show_range(vin, name)
+        if self.signals.get(vin, {}).get(name) != before:
+            self._emit(vin)
 
     def _show_range(self, vin: str, name: str) -> None:
         """Hold the figure the log says to show, or none if it has none.

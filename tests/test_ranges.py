@@ -79,6 +79,22 @@ class TestSentInBothUnits:
             assert log.shown() == (400, at(minutes))
             assert not log.waiting
 
+    def test_one_held_back_is_shown_once_let_go(self) -> None:
+        log = log_of(("sent", 0, 311), ("read", 0, 500), ("sent", 10, 249))
+        assert log.is_alone(at(10))
+        log.hold(at(10))
+        assert log.shown() == (500, at(0))
+        # A matter of seconds, not of a read: reads are not kept frequent by it.
+        assert not log.waiting
+        log.release(at(10))
+        assert log.shown() == (400.7, at(10))
+
+    def test_only_what_could_be_half_of_two_is_alone(self) -> None:
+        log = log_of(("sent", 0, 0), ("sent", 5, 9), ("read", 5, 9), ("sent", 7, 3))
+        assert [m for m in (0, 5, 7, 8) if log.is_alone(at(m))] == [7]
+        log.streamed(at(7), 5)
+        assert not log.is_alone(at(7))
+
     def test_one_that_is_left_alone_waits_for_rest(self) -> None:
         log = log_of(("sent", 0, 400), ("sent", 0, 249), ("sent", 10, 240))
         assert log.shown() == (400, at(0))
