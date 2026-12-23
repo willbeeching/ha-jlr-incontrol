@@ -2442,13 +2442,18 @@ class DataHubLink:
                     "topics": self._categories(vin),
                     "battery_streamed": self._battery_streams(vin),
                     # Which unit the stream sends each range in, where the
-                    # car has sent any: "unknown" until REST has said.
+                    # car has sent any: "unknown" until REST has said, "both"
+                    # where each comes in km and again in miles.
                     "range_units": {
-                        name: {True: "miles", False: "km", None: "unknown"}[
-                            log.in_miles
-                        ]
+                        name: (
+                            "both"
+                            if log.in_both
+                            else {True: "miles", False: "km", None: "unknown"}[
+                                log.in_miles
+                            ]
+                        )
                         for name, log in sorted(self._ranges.get(vin, {}).items())
-                        if log.in_miles is not None or log.unsettled
+                        if log.in_both or log.in_miles is not None or log.unsettled
                     },
                     # And what that was judged from, the times above all: only
                     # a streamed one and a read of the same second say.

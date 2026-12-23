@@ -11,6 +11,10 @@ carry the same reports, each stamped by the car, and a figure REST gives for a
 report the stream also sent says which unit the stream sent it in. Until one
 has, REST's figures are the ones shown.
 
+Unless one report brings a range twice. A Range Rover Sport PHEV sends each in km
+and again in miles, both labelled km and stamped the same millisecond (500 and
+311). Those two say it between them, with nothing to wait for.
+
 Everything is judged on the car's own times, from what is held rather than from
 what came last, so the order things arrive in makes no difference.
 """
@@ -39,6 +43,19 @@ def _near(first: float, second: float) -> bool:
 def _same(figure: float, km: float) -> bool:
     """One reading given twice, allowing only for how each side rounds it."""
     return abs(figure - km) <= 2.5 + 0.005 * abs(km)
+
+
+def _both_units(figures: list[float]) -> float | None:
+    """The km of a range given for one time in km and in miles, else None.
+
+    Taken for two reports, and passed over, they left a car's unit unknown for
+    good. Two figures that are not one distance may still be two reports. Each
+    side rounds to a whole unit, so they are that close and no further.
+    """
+    if len(figures) != 2:
+        return None
+    miles, km = sorted(figures)
+    return km if abs(miles * KM_PER_MILE - km) <= 2 else None
 
 
 def _by_second(
@@ -70,9 +87,14 @@ class RangeLog:
         self.in_miles: bool | None = None
 
     @property
+    def in_both(self) -> bool:
+        """Whether the newest streamed came in km and in miles."""
+        return bool(self._sent) and _both_units(self._sent[max(self._sent)]) is not None
+
+    @property
     def unsettled(self) -> bool:
         """Whether the stream sends this in a unit not known yet."""
-        return bool(self._sent) and self.in_miles is None
+        return bool(self._sent) and self.in_miles is None and not self.in_both
 
     @property
     def waiting(self) -> bool:
@@ -161,15 +183,18 @@ class RangeLog:
         """The figure to show in km, and its time. None with nothing to show.
 
         The newest that can be believed. For one time REST's comes first, a
-        null among them, then one labelled right, then one whose unit has been
-        learned. Two that REST gave for one time are two answers, one after the
-        other, and the last is what it says now. Two streamed for one time may
-        be from two reports, and are passed over.
+        null among them, then one labelled right, then one sent in both units,
+        then one whose unit has been learned. Two that REST gave for one time
+        are two answers, one after the other, and the last is what it says now.
+        Any other two streamed for one time may be from two reports, and are
+        passed over.
         """
         for when in sorted({*self._read, *self._labelled, *self._sent}, reverse=True):
             if when in self._read:
                 return self._read[when][-1], when
             if (km := self._right(when)) is not None:
+                return km, when
+            if (km := _both_units(self._sent.get(when, []))) is not None:
                 return km, when
             if len(self._sent.get(when, ())) == 1:
                 km = self._learned(self._sent[when][0])
