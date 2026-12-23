@@ -288,8 +288,9 @@ the user-facing detail; what matters when changing the code:
   but has arrived in miles (a Defender's 19156, read as 11 miles in
   3.0.0-beta.2) and in metres (shown a thousand times too high by 2.1.4,
   #62), on one car both, a day apart. `_place_odometer` ignores the label.
-  A reading within one of its units at or below the held odometer is that
-  odometer rounded, and keeps it (with REST at 1,000.8 km, 1000 km is not
+  A reading within one of its units at or below the held odometer, and the held
+  one's slack below that (622 miles held is 1,001,012 m, and the car may still say
+  1000 km), is that odometer rounded, and keeps it (with REST at 1,000.8 km, 1000 km is not
   1000 miles, 608 km ahead); otherwise it takes the scale (m, km, mi) that
   puts it least ahead, no further than the car could drive at 250 km/h
   since the last reading that fitted, plus one unit of the new reading and a

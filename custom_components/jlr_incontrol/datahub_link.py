@@ -542,7 +542,7 @@ def _finite(value: Any) -> float | None:
 
 def _place_odometer(
     value: Any, held: Any, elapsed: float | None, slack: float
-) -> tuple[int, float, bool] | None:
+) -> tuple[int, float] | None:
     """A streamed odometer in metres, by the scale that fits the held one.
 
     Each scale it has been seen in is tried. A reading at or within one of
@@ -558,10 +558,15 @@ def _place_odometer(
     that ticked the odometer over, or confirmed it, is up to a mile behind
     the car, and a precise reading a moment later may be that far ahead.
 
-    Returns the metres, the scale the reading was taken in, and whether it
-    moved the odometer on rather than confirming the held figure; None when
-    no scale fits, or there is nothing held to place it against: the held
-    odometer stands, and REST brings the next one.
+    Or as far behind: whole miles may be rounded up past the car, and whole
+    kilometres are cut off short of it. With 622 miles held, 1,001,012 m, a
+    parked car's 1000 km fell 12 m outside its own kilometre, and hours later
+    was taken as 1000 miles. So a reading is the held one as far as both of
+    them reach.
+
+    Returns the metres and the slack from here on; None when no scale fits, or
+    there is nothing held to place it against: the held odometer stands, and
+    REST brings the next one.
     """
     number, odometer = _finite(value), _finite(held)
     if number is None or odometer is None:
@@ -582,14 +587,20 @@ def _place_odometer(
         ahead = min(driven + scale + slack, _ODOMETER_AHEAD)
         # Ordered by how far it moves the odometer, then by scale, so a
         # confirmation to the metre wins over one to the kilometre or mile.
-        if odometer - scale < placed <= odometer:
+        if odometer - scale - slack < placed <= odometer:
             fits.append((0.0, scale, round(odometer)))
         elif odometer < placed <= odometer + ahead:
             fits.append((placed - odometer, scale, placed))
     if not fits:
         return None
     gap, scale, metres = min(fits)
-    return metres, scale, gap > 0
+    # One that confirms the held figure says only that the car is within a unit
+    # of it, and widens the slack by that much: a precise kilometre on, two
+    # seconds after a whole-mile confirmation, was dropped as 1 km in two
+    # seconds. Unless it is that figure to the metre.
+    if gap or (scale == 1.0 and abs(number - odometer) < 1):
+        return metres, scale
+    return metres, max(scale, slack)
 
 
 def _only_rounded_down(read: Any, held: Any) -> bool:
@@ -597,13 +608,14 @@ def _only_rounded_down(read: Any, held: Any) -> bool:
 
     REST gives some cars whole kilometres where the stream gave whole miles. A
     Range Rover Sport streamed 7,671 miles, REST answered 12,345 km, which is
-    7,670.8, and the sensor went back a mile. Less than a mile, the coarsest unit
-    either sends, is rounding; any more is a correction, and REST's to make.
+    7,670.8, and the sensor went back a mile. Rounding is up to half a mile the
+    one way and a kilometre the other; any more is a correction, and REST's to
+    make.
     """
     number, odometer = _finite(read), _finite(held)
     if number is None or odometer is None:
         return False
-    return 0 < odometer - number < _MILE_METRES
+    return 0 < odometer - number <= _MILE_METRES / 2 + 1000 + 1
 
 
 def _same_value(held: Any, read: Any) -> bool:
@@ -2107,20 +2119,12 @@ class DataHubLink:
                 if placement is None:
                     value = _UNCONVERTIBLE
                 else:
-                    value, scale, moved_on = placement
+                    value, slack = placement
                     # Every reading that fits says where the car was at its
-                    # time, so the speed check counts from here. One that
-                    # confirms the held figure in whole kilometres or miles
-                    # says only that the car is within one of them past it,
-                    # and widens the allowance by that much instead: a
-                    # precise kilometre on, two seconds after a whole-mile
-                    # confirmation, was dropped as 1 km in two seconds.
-                    # Left at REST's 09:00 instead, after a reading confirmed
-                    # 1,001 km to the metre at 12:00, 1000 two seconds later
-                    # passed as 1000 miles, 608 km on.
-                    slack = scale
-                    if not moved_on and scale != 1.0:
-                        slack = max(scale, last.get("slack", 1.0))
+                    # time, so the speed check counts from here. Left at REST's
+                    # 09:00 instead, after a reading confirmed 1,001 km to the
+                    # metre at 12:00, 1000 two seconds later passed as 1000
+                    # miles, 608 km on.
                     odometer_set = {"since": when, "slack": slack}
             else:
                 value = _in_rest_units(name, value, unit)
