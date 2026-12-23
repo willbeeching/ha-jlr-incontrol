@@ -1276,6 +1276,28 @@ class TestStreamedDistances:
         assert seen[-1]["ODOMETER_METER"] == "12345000"
         assert link.stats["unconverted"] == 1
 
+    async def test_an_odometer_is_placed_against_one_rest_sent_as_text(
+        self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
+    ) -> None:
+        hub.datahub.status_result["Vehicle"]["TraveledDistance"] = "12345000"
+        seen = await self.statuses(hass, link)
+        link._on_message(
+            TOPIC, in_unit("Vehicle.TraveledDistance", "1794830000000", 12346, "km")
+        )
+        assert seen[-1]["ODOMETER_METER"] == "12346000"
+        assert link.stats["unconverted"] == 0
+
+    async def test_a_range_in_miles_sent_as_plain_text_is_read_in_km(
+        self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
+    ) -> None:
+        # With no dataType to say it is a number, it stays text until here.
+        seen = await self.statuses(hass, link)
+        name = "Vehicle.Powertrain.FuelSystem.Range"
+        (signal,) = json.loads(in_unit(name, "1794830000000", 125, "miles"))
+        del signal["dataType"]
+        link._on_message(TOPIC, json.dumps([signal]).encode())
+        assert seen[-1]["DISTANCE_TO_EMPTY_FUEL"] == "201.2"
+
     async def test_a_range_in_miles_is_read_in_km(
         self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
     ) -> None:
@@ -1325,7 +1347,7 @@ class TestStreamedRanges:
     TOTAL = "Vehicle.Powertrain.Range"
     ELECTRIC = "Vehicle.Powertrain.TractionBattery.Range"
 
-    def _answers(self, hub: Doubles, when: str, total: int, electric: int) -> None:
+    def _answers(self, hub: Doubles, when: str, total: Any, electric: Any) -> None:
         status = hub.datahub.status_result
         status["timestamp"] = f"2026-11-07T{when}Z"
         status["Vehicle"]["Powertrain"]["Range"] = total
@@ -1377,6 +1399,36 @@ class TestStreamedRanges:
         self._stream(link, "10:10:00", 360, 45)
         assert shown() == ("579.4", "72")
         assert link.reports[KEPT].minute == 10
+
+    async def test_ranges_rest_sends_as_text_are_read(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # Taken for nulls, they left every range unknown for good, and the
+        # stream's unit was never learned (#75).
+        link, shown = await self._link(hass, linked, hub)
+        self._answers(hub, "09:30:00", "612", "81")
+        await link._async_read_status()
+        assert shown() == ("612", "81")
+        self._stream(link, "10:00:00", 379, 50)
+        assert shown() == ("612", "81")
+        self._answers(hub, "10:00:00", "610", "80")
+        await link._async_read_status()
+        assert shown() == ("610", "80")
+        self._stream(link, "10:10:00", 360, 45)
+        assert shown() == ("579.4", "72")
+
+    @pytest.mark.parametrize("nothing", [None, "", "UNKNOWN", "NaN"])
+    async def test_a_range_rest_has_no_figure_for_is_unknown(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        nothing: str | None,
+    ) -> None:
+        link, _ = await self._link(hass, linked, hub)
+        self._answers(hub, "10:00:00", nothing, 80)
+        await link._async_read_status()
+        assert link.signals[KEPT][self.TOTAL]["value"] is None
 
     async def test_a_car_streaming_km_is_live_once_known(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
