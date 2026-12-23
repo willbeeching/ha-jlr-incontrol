@@ -451,6 +451,7 @@ class TestTheLoop:
             result = next(results)
             if isinstance(result, MqttError):
                 raise result
+            link.stats["last_session_end"] = "time limit"
             return result
 
         monkeypatch.setattr(link, "_async_stream_once", once)
@@ -464,11 +465,13 @@ class TestTheLoop:
         monkeypatch: pytest.MonkeyPatch,
         after: Callable[[DataHubLink], None],
         second: Any = "closed by broker",
+        first: str = "time limit",
     ) -> list[bool]:
         """What the stream sensor shows over a full session and the next.
 
         ``after`` runs as the first session ends; ``second`` is how the next
-        attempt at the broker ends, before subscribing if it is an exception.
+        attempt at the broker ends, before subscribing if it is an exception;
+        ``first`` is why the full one ended.
         """
         link, _ = bare_link(hass, entry, 1)
         now = [1000.0]
@@ -488,7 +491,7 @@ class TestTheLoop:
                 kwargs["on_subscribed"]()
                 now[0] += datahub_link.SESSION_SECONDS
                 after(link)
-                return "time limit"
+                return first
             if isinstance(second, Exception):
                 raise second
             shown.append(link.connected)
@@ -511,6 +514,22 @@ class TestTheLoop:
         # On, still on as the second session starts, and off only when that
         # one is cut short.
         assert shown == [True, True, False]
+
+    async def test_a_broker_that_hangs_up_at_the_last_moment_is_no_renewal(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The time counts connecting too, so a close five seconds short of the
+        # limit after ten of setting up was taken for a full session.
+        shown = await self._renewal(
+            hass, linked, monkeypatch, lambda link: None, first="closed by broker"
+        )
+        # Off, and the one wait there is ends the loop before a second session.
+        assert shown == [True, False]
 
     async def test_a_renewal_the_broker_does_not_answer_shows(
         self,

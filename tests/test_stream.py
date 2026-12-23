@@ -345,6 +345,34 @@ class TestASession:
             )
         assert heard == ["subscribed", ["a/ev"]]
 
+    async def test_a_subscription_never_confirmed_is_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # It answers pings, and nothing else: that looked like a quiet car up
+        # to the time limit.
+        monkeypatch.setattr(stream, "SUBACK_SECONDS", 0.5)
+
+        async def script(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            await broker.take(r)
+            w.write(CONNACK_OK)
+            await broker.take(r)
+            while (await broker.take(r))[0] == 0xC0:
+                w.write(bytes([0xD0, 0]))
+                await w.drain()
+
+        broker = Broker(script)
+        subscribed: list[bool] = []
+        async with broker:
+            with pytest.raises(MqttError, match="no SUBACK"):
+                await session(
+                    broker,
+                    keepalive=0.1,
+                    max_seconds=3,
+                    on_subscribed=lambda: subscribed.append(True),
+                )
+        assert not subscribed
+        assert 0xC0 in [k for k, _ in broker.received]
+
     async def test_it_leaves_at_its_time_limit(self) -> None:
         async def script(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
             await broker.take(r)

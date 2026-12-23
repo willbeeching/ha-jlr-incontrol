@@ -73,6 +73,7 @@ from .ranges import RangeLog
 from .redact import vehicle_label
 from .stream import (
     SUBSCRIPTION_STAGE,
+    TIME_LIMIT,
     MqttDropped,
     MqttError,
     MqttRejected,
@@ -1031,7 +1032,12 @@ class DataHubLink:
                         self.stream_enabled = None
                     continue
                 lasted = await self._async_stream_once()
-                if lasted >= SESSION_SECONDS:
+                if (
+                    lasted >= SESSION_SECONDS
+                    and self.stats["last_session_end"] == TIME_LIMIT
+                ):
+                    # Both: the time includes connecting, and a broker that hung
+                    # up just short of the limit passed for a full session.
                     # We left on schedule, so go straight back: waiting out the
                     # floor cost half a minute of stream every hour. It cannot
                     # become a tight loop, as it takes a full session to get
@@ -1806,7 +1812,10 @@ class DataHubLink:
                             on_refused=self._on_refused,
                             max_seconds=SESSION_SECONDS,
                         )
-                        renewing = time.monotonic() - started >= SESSION_SECONDS
+                        renewing = (
+                            reason == TIME_LIMIT
+                            and time.monotonic() - started >= SESSION_SECONDS
+                        )
                     except MqttDropped as err:
                         last_error = err
                         self.stats["last_rejection"] = f"{login.label}, {shape}: {err}"

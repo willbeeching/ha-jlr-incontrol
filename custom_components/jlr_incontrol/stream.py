@@ -115,6 +115,12 @@ def subscribe_packet(packet_id: int, topics: Sequence[str]) -> bytes:
     return _packet(SUBSCRIBE, struct.pack("!H", packet_id) + filters)
 
 
+# Why a session ended, where that was this side's own doing.
+TIME_LIMIT = "time limit"
+# How long the broker has to confirm the subscription.
+SUBACK_SECONDS = 30.0
+
+
 async def _read_packet(reader: asyncio.StreamReader) -> tuple[int, bytes]:
     header = (await reader.readexactly(1))[0]
     size, shift = 0, 0
@@ -207,10 +213,16 @@ async def run_session(
         last_sent = loop.time()
         awaiting_ping = False
         subscribed = False
+        # A broker that answers pings but never the subscription kept a
+        # session open to its time limit with nothing coming in, and on a
+        # renewal the stream still read connected throughout.
+        confirm_by = loop.time() + SUBACK_SECONDS
         while True:
             now = loop.time()
+            if not subscribed and now >= confirm_by:
+                raise MqttError("no SUBACK")
             if deadline is not None and now >= deadline:
-                return "time limit"
+                return TIME_LIMIT
             if now - last_sent >= keepalive:
                 if awaiting_ping:
                     raise MqttError("keepalive went unanswered")
@@ -221,6 +233,8 @@ async def run_session(
             wait = max(0.0, keepalive - (loop.time() - last_sent))
             if deadline is not None:
                 wait = min(wait, max(0.0, deadline - loop.time()))
+            if not subscribed:
+                wait = min(wait, max(0.0, confirm_by - loop.time()))
             if reading is None:
                 reading = asyncio.ensure_future(_read_packet(reader))
             done, _ = await asyncio.wait({reading}, timeout=wait)
