@@ -1400,6 +1400,24 @@ class TestStreamedRanges:
         assert shown() == ("579.4", "72")
         assert link.reports[KEPT].minute == 10
 
+    @pytest.mark.parametrize("miles_last", [True, False])
+    async def test_ranges_sent_in_both_units_are_shown_at_once(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        miles_last: bool,
+    ) -> None:
+        # Every report brought each range in km and in miles, both labelled
+        # km. The unit was never learned, however many reads came.
+        link, shown = await self._link(hass, linked, hub)
+        pairs = [(605, 76), (376, 47)]
+        for total, electric in pairs if miles_last else reversed(pairs):
+            self._stream(link, "10:00:00", total, electric)
+        assert shown() == ("605", "76")
+        (car,) = link.diagnostics()["vehicles"].values()
+        assert car["range_units"] == {self.TOTAL: "both", self.ELECTRIC: "both"}
+
     async def test_ranges_rest_sends_as_text_are_read(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:

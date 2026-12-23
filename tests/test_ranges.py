@@ -40,6 +40,45 @@ def shown(log: RangeLog) -> float | None:
     return None if now is None else now[0]
 
 
+class TestSentInBothUnits:
+    """One report with a range in km and again in miles, both labelled km."""
+
+    @pytest.mark.parametrize(("km", "miles"), [(500, 311), (80, 50), (5, 3), (2, 1)])
+    def test_the_km_is_shown_with_no_read_of_it(self, km: float, miles: float) -> None:
+        for events in permutations(
+            [("read", 0, 700), ("sent", 10, km), ("sent", 10, miles)]
+        ):
+            log = log_of(*events)
+            assert log.shown() == (km, at(10))
+            assert log.in_both
+            assert not log.unsettled
+            assert not log.waiting
+
+    @pytest.mark.parametrize("first", [500, 311])
+    def test_half_of_it_waits_for_the_other(self, first: float) -> None:
+        log = log_of(("read", 0, 700), ("sent", 10, first))
+        assert log.shown() == (700, at(0))
+        assert log.waiting
+
+    @pytest.mark.parametrize("figures", [(500, 490), (500, 320), (500, 311, 305)])
+    def test_figures_that_are_not_one_distance_are_passed_over(
+        self, figures: tuple[float, ...]
+    ) -> None:
+        log = log_of(("read", 0, 700), *(("sent", 10, x) for x in figures))
+        assert log.shown() == (700, at(0))
+        assert not log.in_both
+        assert log.unsettled
+
+    def test_figures_of_two_times_are_not_one_report(self) -> None:
+        log = log_of(("read", 0, 700), ("sent", 10, 500), ("sent", 10.01, 311))
+        assert log.shown() == (700, at(0))
+
+    def test_rest_still_comes_first_for_its_time(self) -> None:
+        pair: list[Event] = [("sent", 10, 500), ("sent", 10, 311)]
+        assert shown(log_of(*pair, ("read", 10, 499))) == 499
+        assert shown(log_of(*pair, ("read", 10, None))) is None
+
+
 class TestTheUnit:
     def test_until_a_report_is_had_from_both_rest_is_shown(self) -> None:
         log = log_of(("read", 0, 610), ("sent", 10, 379))
@@ -389,6 +428,14 @@ def test_a_car_that_changes_unit_is_right_from_the_first_report_of_it(
 
 # Each of these is another of them in the other unit, or close to it.
 FIGURES = [4, 6.4, 300, 482.8, 350, 563.3, 379, 610, 373, 600]
+# Those that are one distance in miles and in km.
+PAIRS: list[set[float | None]] = [
+    {4, 6.4},
+    {300, 482.8},
+    {350, 563.3},
+    {379, 610},
+    {373, 600},
+]
 KNOWN: list[list[Event]] = [
     [],
     [("sent", 0, 300), ("read", 0, 300)],
@@ -425,7 +472,10 @@ def test_any_figures_at_all_end_the_same_in_any_order() -> None:
 
 
 def test_a_figure_set_aside_has_no_part_in_anything() -> None:
-    """Two streamed for one time leave what there would be with neither."""
+    """Two streamed for one time leave what there would be with neither.
+
+    Unless they are one distance in both units, which is not set aside.
+    """
     rng = random.Random(3)
     met = 0
     for _ in range(4000):
@@ -434,7 +484,11 @@ def test_a_figure_set_aside_has_no_part_in_anything() -> None:
         for kind, when, figure in events:
             given.setdefault((kind, when), set()).add(figure)
         aside = {
-            of for of, figures in given.items() if of[0] != "read" and len(figures) > 1
+            of
+            for of, figures in given.items()
+            if of[0] != "read"
+            and len(figures) > 1
+            and not (of[0] == "sent" and figures in PAIRS)
         }
         rest = [event for event in events if event[:2] not in aside]
         if not aside or not rest:

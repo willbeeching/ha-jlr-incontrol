@@ -234,7 +234,8 @@ Also measured:
   minutes until a streamed reading is newer than what REST has, and hourly after (still every 15
   minutes while a car's battery has not arrived on the stream). That Range Rover Sport PHEV
   also sent `Vehicle.Powertrain.Range` as 374 labelled `km` beside a REST 600 km: 374 miles is
-  602 km, so a range labelled km arrived in miles. Other cars send km,
+  602 km, so a range labelled km arrived in miles. Another sends each range twice in one
+  report, in km and in miles (500 and 311), both labelled km; the km one is shown. Other cars send km,
   so the unit is learned per car, from a report that both the stream and a REST read bring: they
   carry the same time, and REST's unit is right. Until then REST's figure is shown, so after a
   restart a car's ranges update with the reads, and live once a read has caught up with a streamed
