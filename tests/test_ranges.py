@@ -211,6 +211,28 @@ class TestAChargingRate:
         assert log.shown() == (km, at(10))
         assert not log.is_alone(at(10))
 
+    @pytest.mark.parametrize("known", [True, False])
+    @pytest.mark.parametrize("pair", [(20, 12), (12, 20), (9, 6), (6, 9), (2, 1)])
+    def test_a_pair_is_used_up_by_the_rate_it_was(
+        self, known: bool, pair: tuple[int, int]
+    ) -> None:
+        # Every correction of it, in km alone, then in both units either way.
+        before: list[Event] = [("sent", 5, 30), ("sent", 5, 19)] if known else []
+        sent: list[Event] = [*before, *(("sent", 10, x) for x in pair)]
+        assert self.rate(*sent).shown() == (max(pair), at(10))
+        for again in pair:
+            log = self.rate(*sent, ("sent", 10, again))
+            assert log.shown() == (max(pair), at(10))
+        for km in range(41):
+            if km not in pair:
+                log = self.rate(*sent, ("sent", 10, km))
+                assert log.shown() == (km, at(10)), km
+            for miles in {int(km / KM_PER_MILE), round(km / KM_PER_MILE)} - {km}:
+                for halves in ((km, miles), (miles, km)):
+                    log = self.rate(*sent, *(("sent", 10, x) for x in halves))
+                    assert log.shown() == (km, at(10)), halves
+                    assert log.in_both
+
     def test_a_correction_is_km_on_a_car_that_sends_both(self) -> None:
         # The read came between the two halves, and 12 beside 20 taught miles.
         log = self.rate(("sent", 0, 12), ("read", 0, 20))

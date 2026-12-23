@@ -1016,6 +1016,11 @@ class TestARestartWhileTheCarSaysNothing:
             await hass.async_block_till_done()
             rate = hass.states.get("sensor.test_car_charging_rate")
             assert float(rate.state) == second
+        # Nor is one matched with half of the pair it corrects.
+        for minute, last in enumerate((8, 13), 10):
+            for figure in order:
+                await state_after(f"10:{minute}:00", figure)
+            assert await state_after(f"10:{minute}:00", last) == last
         await hass.config_entries.async_unload(entry.entry_id)
 
     @pytest.mark.parametrize(

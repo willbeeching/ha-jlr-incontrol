@@ -354,7 +354,8 @@ the user-facing detail; what matters when changing the code:
   charging rate comes twice too, labelled `km/hr`, km first (#85), and goes through
   the same log with `rate=True`: km until REST shows otherwise, since no car has
   sent it in miles alone, and nought or less shown at once. A second rate for one
-  time that is no match for the first is a correction and never waits.
+  time that is no match for the first is a correction and never waits, and a pair
+  that matched is used up: the next message begins another rate.
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;

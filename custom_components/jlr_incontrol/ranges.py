@@ -100,6 +100,10 @@ class RangeLog:
         # Streamed times that may be half of a pair, whose other half has not
         # had time to come. Nothing is shown by them yet.
         self._held_back: set[datetime] = set()
+        # For a rate, each time's messages in turn: the last two that were one
+        # rate in both units, and the figure since then, still without another.
+        self._whole: dict[datetime, list[float]] = {}
+        self._since: dict[datetime, float] = {}
 
     @property
     def unsettled(self) -> bool:
@@ -151,7 +155,24 @@ class RangeLog:
 
     def streamed(self, when: datetime, figure: float) -> None:
         """A streamed figure whose unit is in doubt."""
+        if self._rate:
+            self._take_rate(when, figure)
         self._add(self._sent, when, figure)
+
+    def _take_rate(self, when: datetime, figure: float) -> None:
+        """One more message of a rate for a time that may have had others.
+
+        Two that match are one rate, and are used up by it: the next begins
+        another. Matched against the last figure whatever it was part of, an 8
+        that corrected 20 and 12 was taken for the miles of that 12, and which
+        of the two had come first decided what was shown.
+        """
+        since = self._since.pop(when, None)
+        pair = [] if since is None or since == figure else [since, figure]
+        if _both_units(pair) is not None:
+            self._whole[when] = pair
+        else:
+            self._since[when] = figure
 
     def labelled(self, when: datetime, km: float) -> None:
         """A figure streamed in a unit that is right, in km."""
@@ -169,27 +190,32 @@ class RangeLog:
             figures.remove(figure)
         figures.append(figure)
         since = max((*self._sent, *self._labelled, *self._read)) - HELD_FOR
-        for kind in (self._sent, self._labelled, self._read):
+        for kind in (
+            self._sent,
+            self._labelled,
+            self._read,
+            self._whole,
+            self._since,
+        ):
             for old in [at for at in kind if at < since]:
                 del kind[old]
         self.in_miles = self._unit()
         self.in_both = any(self._is_pair(when) for when in self._sent)
 
     def _pair(self, when: datetime) -> float | None:
-        """The km of a time's figures, where they are one distance in two units.
-
-        Of a rate the last two, as any before them have been corrected.
-        """
-        figures = self._sent.get(when, [])
-        return _both_units(figures[-2:] if self._rate else figures)
+        """The km of a time's figures, where they are one distance in two units."""
+        return _both_units((self._whole if self._rate else self._sent).get(when, []))
 
     def _is_pair(self, when: datetime) -> bool:
         """Whether a time's streamed figures are one distance in both units.
 
         And REST does not say otherwise: where it gave two as well, or another
-        distance, they are two reports that happen to be that far apart.
+        distance, they are two reports that happen to be that far apart. Of a
+        rate corrected since, REST's says nothing of the pair before.
         """
         km = self._pair(when)
+        if self._rate and when in self._since:
+            return km is not None
         read = {x for x in self._read.get(when, ()) if x is not None}
         return km is not None and (
             not read or (len(read) == 1 and _same(read.pop(), km))
@@ -259,16 +285,24 @@ class RangeLog:
                 return self._read[when][-1], when
             if (km := self._right(when)) is not None:
                 return km, when
-            if (km := self._pair(when)) is not None:
+            if (km := self._streamed_km(when)) is not None:
                 return km, when
-            sent = self._sent.get(when, [])
-            if len(sent) == 1 or (sent and self._rate):
-                km = None
-                if when not in self._held_back:
-                    km = self._learned(sent[-1], alone=len(sent) == 1)
-                if km is not None:
-                    return km, when
         return None
+
+    def _streamed_km(self, when: datetime) -> float | None:
+        """What a time's figures in doubt come to in km, None if not to show."""
+        sent, km = self._sent.get(when, []), self._pair(when)
+        if self._rate:
+            since = self._since.get(when)
+            if since is None or since in self._whole.get(when, []):
+                # Nothing since the pair, or half of it again, which is no news.
+                return km
+            sent = [since]
+        elif km is not None:
+            return km
+        if len(sent) != 1 or when in self._held_back:
+            return None
+        return self._learned(sent[0], alone=len(self._sent[when]) == 1)
 
     def _right(self, when: datetime) -> float | None:
         """The figure for a time that is right in km, None without one.
