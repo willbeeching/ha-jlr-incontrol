@@ -172,6 +172,10 @@ class RangeLog:
         Half of a pair that comes again is JLR sending it twice, and begins
         nothing: a second 12 did, met the 8 of the 8 and 5 that followed, and
         left the 5 to be shown. Both halves again are that rate once more.
+
+        So a pair that corrects another and shares a figure with it is misread
+        until the next report: 20 and 12, then 20 and 13, shows 13. The messages
+        do not say which it is, and no car has been seen to send either.
         """
         pairs = self._pairs.setdefault(when, [])
         again = self._again.pop(when, None)

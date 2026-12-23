@@ -1547,6 +1547,70 @@ class TestStreamedDistances:
                 held = float(link.signals[KEPT][name]["value"])
                 assert held < metres + 1700, (seed, step)
 
+    @pytest.mark.parametrize("read_between", [True, False])
+    async def test_whole_miles_and_whole_km_of_a_parked_car_are_one_odometer(
+        self,
+        hass: HomeAssistant,
+        link: DataHubLink,
+        hub: Doubles,
+        read_between: bool,
+    ) -> None:
+        # 622 miles is 12 m more than a kilometre past the 1000 km that came
+        # hours later, which was taken as 1000 miles: 608 km on, parked.
+        name = "Vehicle.TraveledDistance"
+        status = hub.datahub.status_result
+        status["Vehicle"]["TraveledDistance"] = 1_000_000
+        status["timestamp"] = "2026-11-17T09:00:00Z"
+        seen = await self.statuses(hass, link)
+        link._on_message(TOPIC, in_unit(name, "2026-11-17T09:01:00Z", 622, "km"))
+        assert seen[-1]["ODOMETER_METER"] == "1001012"
+        if read_between:
+            status["timestamp"] = "2026-11-17T09:02:00Z"
+            await link._async_read_status()
+            assert seen[-1]["ODOMETER_METER"] == "1001012"
+        link._on_message(TOPIC, in_unit(name, "2026-11-17T12:05:00Z", 1000, "km"))
+        assert seen[-1]["ODOMETER_METER"] == "1001012"
+        # To the metre and below the held figure, it does not make that one
+        # precise: the next whole kilometre is still the same car.
+        link._on_message(TOPIC, in_unit(name, "2026-11-17T12:06:00Z", 1000300, "km"))
+        link._on_message(TOPIC, in_unit(name, "2026-11-17T16:00:00Z", 1000, "km"))
+        assert seen[-1]["ODOMETER_METER"] == "1001012"
+
+    async def test_an_odometer_in_every_unit_stays_with_the_car(
+        self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
+    ) -> None:
+        """Parked for hours and driven, in metres, whole km and whole miles."""
+        rng = random.Random(1)
+        name = "Vehicle.TraveledDistance"
+        status = hub.datahub.status_result
+        now = datetime(2026, 11, 17, 9, tzinfo=UTC)
+        metres, shown = 1_000_900.0, 0
+        status["Vehicle"]["TraveledDistance"] = 1_000_000
+        status["timestamp"] = now.isoformat()
+        seen = await self.statuses(hass, link)
+        for _ in range(3000):
+            minutes = rng.choice([0.05, 1, 5, 60, 600])
+            now += timedelta(minutes=minutes)
+            if rng.random() < 0.5:
+                metres += rng.uniform(0, min(minutes, 60) * 1500)
+            km, miles = metres / 1000, metres / 1609.344
+            kind = rng.choice(["read", "m", "km", "miles", "whole miles"])
+            if kind == "read":
+                status["Vehicle"]["TraveledDistance"] = int(km) * 1000
+                status["timestamp"] = now.isoformat()
+                await link._async_read_status()
+            else:
+                figure = {
+                    "m": round(metres),
+                    "km": int(km),
+                    "miles": round(miles),
+                    "whole miles": int(miles),
+                }[kind]
+                link._on_message(TOPIC, in_unit(name, now.isoformat(), figure, "km"))
+            last, shown = shown, int(seen[-1]["ODOMETER_METER"])
+            assert abs(shown - metres) < 2700, (kind, metres, shown)
+            assert shown >= last - 1000, (kind, metres, last, shown)
+
     async def test_the_odometer_moves_on_after_a_read_rounded_down(
         self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
     ) -> None:

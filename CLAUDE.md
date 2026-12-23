@@ -315,7 +315,8 @@ the user-facing detail; what matters when changing the code:
   slack to its own unit. Nothing held or nothing fitting waits for REST, and so
   does a reading that another scale puts nearer but behind: 1000 was 1,012 m
   behind 622 miles, too far to be the same, and passed as 1,000 miles.
-  An odometer less than a mile below the one on show is that one rounded down:
+  An odometer up to half a mile and a kilometre below the one on show, miles
+  rounded up and kilometres cut off, is that one rounded down:
   what is shown stays, so the sensor never dips, but the lower figure is held
   beside it (`placed`) and the next is judged against that. Judged against the
   one shown, REST's own 1,000 km was too far below 622 miles, and became 1,000
@@ -356,7 +357,10 @@ the user-facing detail; what matters when changing the code:
   sent it in miles alone, and nought or less shown at once. A second rate for one
   time that is no match for the first is a correction and never waits, and a pair
   that matched is used up: the next message begins another rate, unless it is half
-  of that pair sent twice, which begins nothing.
+  of that pair sent twice, which begins nothing. That misreads a corrected pair
+  that shares a figure with the one before (20 and 12, then 20 and 13, shows 13)
+  until the next report. Nothing in the messages tells the two apart: leave it
+  without a real car's messages to go by.
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;

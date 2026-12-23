@@ -107,8 +107,8 @@ _COORDINATE_RE = re.compile(
 # Shorter than this, a known value is as likely to be part of something else,
 # and is taken out only as a word of its own.
 _KNOWN_LENGTH = 5
-# And only from text with more in it than one reading, time or name: a plate of
-# two digits is also a tyre pressure, and the minutes of a report's time.
+# One of digits alone, only from text with more in it than one reading, time or
+# name: a plate of two digits is also a tyre pressure, and a report's minutes.
 _BARE_RE = re.compile(r"[\w.:+-]*")
 
 # What vehicle labels are keyed with. Random until setup gives this
@@ -177,9 +177,15 @@ def scrub_known(value: Any, known: Iterable[Any]) -> Any:
     if not texts:
         return value
     long = [re.escape(t) for t in texts if len(t) >= _KNOWN_LENGTH]
-    words = [rf"(?<!\w){re.escape(t)}(?!\w)" for t in texts if len(t) < _KNOWN_LENGTH]
-    anywhere = re.compile("|".join(long), re.IGNORECASE) if long else None
-    in_text = re.compile("|".join(words), re.IGNORECASE) if words else None
+    short = {
+        t: rf"(?<!\w){re.escape(t)}(?!\w)" for t in texts if len(t) < _KNOWN_LENGTH
+    }
+    words = [pattern for t, pattern in short.items() if not t.isdigit()]
+    digits = [pattern for t, pattern in short.items() if t.isdigit()]
+    anywhere = (
+        re.compile("|".join(long + words), re.IGNORECASE) if long + words else None
+    )
+    in_text = re.compile("|".join(digits)) if digits else None
 
     def clean(text: str) -> str:
         if anywhere:

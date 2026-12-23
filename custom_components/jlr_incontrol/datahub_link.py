@@ -622,8 +622,9 @@ def _only_rounded_down(reading: Any, shown: Any) -> bool:
 
     REST gives some cars whole kilometres where the stream gave whole miles. A
     Range Rover Sport streamed 7,671 miles, REST answered 12,345 km, which is
-    7,670.8, and the sensor went back a mile. Less than a mile, the coarsest unit
-    either sends, is rounding; any more is a correction, and REST's to make.
+    7,670.8, and the sensor went back a mile. Miles may be rounded up by half of
+    one and kilometres cut off by a whole one, which together are more than a mile;
+    any more than that is a correction, and REST's to make.
 
     Only what is shown is kept. The lower figure is held beside it as
     ``placed``, and the next streamed reading is judged against that: judged
@@ -633,7 +634,7 @@ def _only_rounded_down(reading: Any, shown: Any) -> bool:
     number, odometer = _finite(reading), _finite(shown)
     if number is None or odometer is None:
         return False
-    return 0 < odometer - number < _MILE_METRES
+    return 0 < odometer - number <= _MILE_METRES / 2 + 1000 + 1
 
 
 def _same_value(held: Any, read: Any) -> bool:

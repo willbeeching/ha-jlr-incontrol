@@ -118,7 +118,8 @@ fuel range and distance to service all read unknown. Versions after it read them
 
 Some cars stream the charging rate twice in one report, in km per hour and again in miles. Up to 3.0.3
 **Charging rate** fell to the miles figure with each streamed report and rose again with each read.
-Versions after it keep the km one.
+Versions after it keep the km one. If the car corrects a rate within one report and one of the new
+figures is the same as before, the wrong one of the two can show until the next report.
 
 ## "Distances are in miles, or a unit I changed goes back"
 

@@ -205,6 +205,34 @@ class TestKnownValues:
             f"{REDACTED} on {REDACTED}"
         )
 
+    @pytest.mark.parametrize(
+        ("plate", "text", "expected"),
+        [
+            ("A1", "No match for A1 today", f"No match for {REDACTED} today"),
+            ("A1", "plate=a1, refused", f"plate={REDACTED}, refused"),
+            ("A1", "A1", REDACTED),
+            ("51", "No match for 51 today", f"No match for {REDACTED} today"),
+        ],
+    )
+    def test_takes_a_short_plate_as_a_word(
+        self, plate: str, text: str, expected: str
+    ) -> None:
+        assert scrub_known({"error": text}, [plate]) == {"error": expected}
+
+    @pytest.mark.parametrize(
+        ("plate", "value"),
+        [
+            ("A1", "error BA1C at 0xA10, TYPE_A1_B"),
+            ("A1", "3f2ca1"),
+            ("51", {"EV_STATE_OF_CHARGE": "51", "at": "2026-11-07T09:51:00+00:00"}),
+            ("51", "answered 510 after 1.5151 s"),
+        ],
+    )
+    def test_leaves_the_same_characters_in_anything_else(
+        self, plate: str, value: object
+    ) -> None:
+        assert scrub_known(value, [plate]) == value
+
     def test_one_missing_or_too_short_to_tell_takes_nothing(self) -> None:
         assert scrub_known({"model": "Range"}, [None, "", "ang"]) == {"model": "Range"}
 
