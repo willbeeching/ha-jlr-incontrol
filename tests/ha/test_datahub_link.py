@@ -314,10 +314,8 @@ class TestSetUp:
         # As issued; the portal's capitals are only how it displays it.
         assert call["username"] == "dsas-0123456789ab"
         assert call["password"] == "stream"
-        assert call["topics"] == [
-            f"account/acct-1/vehicles/{KEPT}/status",
-            f"account/acct-1/vehicles/{KEPT}/position",
-        ]
+        # The fake refuses location, so position is not asked for.
+        assert call["topics"] == [f"account/acct-1/vehicles/{KEPT}/status"]
 
         broker.hold.set()
         assert await hass.config_entries.async_unload(linked.entry_id)
@@ -591,7 +589,9 @@ class TestTheLoop:
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
     ) -> None:
         link, pause = bare_link(hass, linked, 1)
-        layouts = len(link._all_topic_sets("acct-1"))
+        # With one car, "first car only" repeats its "all categories" layout
+        # and is not asked twice.
+        layouts = len(link._all_topic_sets("acct-1")) - 1
         broker.sessions += [([], MqttDropped(SUBSCRIPTION_STAGE))] * layouts
         await run(link)
         # Every layout once with the login that was accepted, and no other
@@ -3109,6 +3109,166 @@ class TestTheBatteryTopic:
         assert "acct-1" not in text
 
 
+LOCATED = {
+    "Vehicle": {"CurrentLocation": {"Latitude": 1.5, "Longitude": 2.5}},
+    "timestamp": "2026-11-07T09:00:00Z",
+}
+
+
+class TestTheAnswersAreRemembered:
+    """What JLR allowed each car, kept for the next start."""
+
+    @staticmethod
+    async def _settle() -> None:
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    async def _first_run(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> None:
+        """A run in which JLR allowed the one car both."""
+        link = DataHubLink(hass, entry)
+        hub.datahub.ev_result = ev_answer("09:00")
+        hub.datahub.location_result = LOCATED
+        await link._async_read_status()
+        await link._async_probe_location()
+
+    @staticmethod
+    def _hold_status(hub: Doubles) -> None:
+        async def never(vin: str, token: str) -> Any:
+            await asyncio.Event().wait()
+
+        hub.datahub.async_status = never
+
+    async def test_the_next_start_does_not_wait_for_the_read(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        await self._first_run(hass, linked, hub)
+        assert linked.data["datahub"]["allowed"] == {
+            KEPT: {"ev": True, "position": True}
+        }
+        link = DataHubLink(hass, linked)
+        self._hold_status(hub)
+        await link._async_access_token()
+        link.async_start()
+        await self._settle()
+        assert broker.calls[0]["topics"] == filters(KEPT, "status", "position", "ev")
+        # Not taken for an answer of this run's: that would let a first status
+        # through without its battery data.
+        assert link.ev == {}
+        await link.async_stop()
+
+    async def test_it_waits_while_the_list_of_cars_may_be_old(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        await self._first_run(hass, linked, hub)
+        link = DataHubLink(hass, linked)
+
+        async def never(refresh_token: str) -> Any:
+            await asyncio.Event().wait()
+
+        # The token is what brings the list, and it has not come yet.
+        hub.datahub.async_refresh = never
+        link.async_start()
+        await self._settle()
+        assert broker.calls == []
+        await link.async_stop()
+
+    async def test_it_waits_for_a_car_it_knows_nothing_of(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        await self._first_run(hass, linked, hub)
+        link = DataHubLink(hass, linked)
+        hub.datahub.tokens.vehicles = [KEPT, SOLD]
+        self._hold_status(hub)
+        await link._async_access_token()
+        link.async_start()
+        await self._settle()
+        assert broker.calls == []
+        await link.async_stop()
+
+    async def test_a_changed_answer_replaces_the_one_kept(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        await self._first_run(hass, linked, hub)
+        link = DataHubLink(hass, linked)
+        hub.datahub.location_result = DataHubForbidden("not declared")
+        await link._async_probe_location()
+        assert linked.data["datahub"]["allowed"] == {
+            KEPT: {"ev": True, "position": False}
+        }
+        # And a renewed token, which rewrites the settings, keeps it.
+        hub.datahub.tokens.refresh_token = "offline-3"
+        link._tokens = None
+        await link._async_access_token()
+        assert linked.data["datahub"]["refresh_token"] == "offline-3"
+        assert KEPT in linked.data["datahub"]["allowed"]
+
+    async def test_a_car_gone_from_the_link_is_forgotten(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        await self._first_run(hass, linked, hub)
+        link = DataHubLink(hass, linked)
+        hub.datahub.tokens.vehicles = [SOLD]
+        await link._async_read_status()
+        assert list(linked.data["datahub"]["allowed"]) == [SOLD]
+
+
+class TestPositionPerCar:
+    """One car JLR will not locate must not cost the others their position."""
+
+    async def _two_cars(
+        self, hass: HomeAssistant, entry: MockConfigEntry, hub: Doubles
+    ) -> DataHubLink:
+        link, _ = bare_link(hass, entry, 1)
+        hub.datahub.tokens.vehicles = [KEPT, SOLD]
+        hub.datahub.location_result = [LOCATED, DataHubForbidden("not declared")]
+        await link._async_access_token()
+        return link
+
+    async def test_only_the_refused_car_goes_without(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link = await self._two_cars(hass, linked, hub)
+        await link._async_probe_location()
+        broker.sessions.append(([], "time limit"))
+        await link._async_stream_once()
+        assert broker.calls[0]["topics"] == [
+            *filters(KEPT, "status", "position"),
+            *filters(SOLD, "status"),
+        ]
+
+    async def test_a_refusal_found_later_brings_the_others_back(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link = await self._two_cars(hass, linked, hub)
+        # Not known yet: the broker refuses position, so every car lost it.
+        broker.sessions += [REFUSED, ([], "time limit"), ([], "time limit")]
+        await link._async_stream_once()
+        assert broker.calls[-1]["topics"] == [
+            *filters(KEPT, "status"),
+            *filters(SOLD, "status"),
+        ]
+        await link._async_probe_location()
+        await link._async_stream_once()
+        assert broker.calls[-1]["topics"] == [
+            *filters(KEPT, "status", "position"),
+            *filters(SOLD, "status"),
+        ]
+
+    async def test_the_same_topics_are_not_asked_twice(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link, _ = bare_link(hass, linked, 1)
+        await link._async_probe_location()  # refused, the fake's default
+        broker.sessions += [REFUSED, ([], "time limit")]
+        await link._async_stream_once()
+        assert [c["topics"] for c in broker.calls] == [
+            filters(KEPT, "status"),
+            [f"account/acct-1/vehicles/{KEPT}/#"],
+        ]
+
+
 class TestTheStreamWaitsForTheFirstRead:
     """The first read is what says which cars to ask for battery data."""
 
@@ -3129,6 +3289,7 @@ class TestTheStreamWaitsForTheFirstRead:
 
         hub.datahub.async_status = slow
         hub.datahub.ev_result = ev_answer("09:00")
+        hub.datahub.location_result = LOCATED
         link.async_start()
         await self._settle()
         assert broker.calls == []

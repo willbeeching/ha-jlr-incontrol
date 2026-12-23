@@ -49,6 +49,9 @@ DATAHUB_CERTIFICATE = "certificate"
 DATAHUB_REFRESH_TOKEN = "refresh_token"
 DATAHUB_VEHICLES = "vehicles"
 DATAHUB_ACCOUNT_ID = "account_id"
+# Per car, whether JLR last allowed its "ev" and "position" data. Only used to
+# choose the stream's topics before this run's own reads have answered.
+DATAHUB_ALLOWED = "allowed"
 # Raised before 3.0.0-beta.2 when JLR stopped accepting the link. That is a
 # reauth now; the id is kept only to clear a repair an earlier version left.
 ISSUE_DATAHUB_SIGNED_OUT = "datahub_signed_out"

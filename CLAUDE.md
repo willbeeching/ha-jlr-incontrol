@@ -163,9 +163,10 @@ Re-deriving these has cost days. They are documented at length in
 
 JLR's documented owner API (developer.jlr.com; the API reference is at
 https://developer.jlr.com/api), and since 3.0.0 the only source. The
-reverse-engineered InControl connection (`api.py`, `auth.py`, `portal.py`, `telemetry.py`) was removed in 3.0.0, as announced in the 2.1.2
-release notes for 1 December 2026; 2.1.x is the last line with it, and it is
-in git history from there. It is not coming back: its vehicle endpoints sit
+reverse-engineered InControl connection (`api.py`, `auth.py`, `portal.py`,
+`telemetry.py`) was removed in 3.0.0, as announced in the 2.1.2 release notes
+for 1 December 2026; 2.1.x is the last line with it, and it is in git history
+from there. It is not coming back: its vehicle endpoints sit
 behind JLR's app attestation, and the Data Hub is the owner API JLR document.
 
 Canada was the first owner outside the UK and EU on the Data Hub: a Defender
@@ -235,7 +236,14 @@ the user-facing detail; what matters when changing the code:
   out for 24 hours (`_ev_topic_due`). A broker may instead refuse one filter in
   its SUBACK and stay connected (`on_refused`); that is only dropped from the
   topics diagnostics lists, with no retry. The stream waits for the first status
-  read, failed or not, to know which cars to ask for. Messages on `ev` never
+  and location reads, failed or not, to know which cars to ask for, unless the
+  entry's `allowed` has an answer for every car from an earlier run. `allowed`
+  only chooses topics: never load it into `self.ev`, which holds back a first
+  status without battery data, and do not store the working layout with it, as
+  one refusal would then outlive every restart. Position is left out per car
+  JLR refuse it for. JLR's public catalog (`/v1/categories`, December 2026)
+  marks only `status`, `ev` and `position` signals streamable; its `vin` filter
+  answers by the `usership` it is sent, not by what the car is declared as. Messages on `ev` never
   count in `stats["fresh"]`, which is judged on a report time kept without them
   or the EV endpoint's reads (`_status_reports`): a report split across topics,
   `ev` first, or a car read while charging otherwise left its status "no newer". The stream token's `categories` claim is only
