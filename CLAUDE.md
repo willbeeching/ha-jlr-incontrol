@@ -321,7 +321,7 @@ the user-facing detail; what matters when changing the code:
   first, then one labelled other than km, then the rest: a null held outside it
   let an older figure come back. A figure set aside has no part in anything, and
   with nothing left the sensor reads unknown. Service distances go through the same path.
-  Another Range Rover Sport PHEV sends each range twice in one report, 500 and 311,
+  That Range Rover Sport PHEV sends each range twice in one report, say 500 and 311,
   both labelled km and stamped the same millisecond (23 December 2026): that is
   km and miles, and the km is shown with no REST needed (`_both_units`). Taken
   for two reports, they kept its unit unknown for good. Two figures for one time
