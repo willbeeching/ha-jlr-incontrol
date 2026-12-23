@@ -160,7 +160,8 @@ data.jlr.com.
   JLR send no position while the car is being driven, matching their own app, which hides it. JLR end each session at an hour;
   the integration closes it at 55 minutes on its own schedule and reconnects at once. After a
   session that ended any other way it waits at least 30 seconds, and backs off to 15 minutes when
-  connections keep failing. A broker that does not confirm the subscription within 30 seconds counts
+  connections keep failing. Repeated rate limits back off the same way, and never retry sooner
+  than JLR's `Retry-After`. A broker that does not confirm the subscription within 30 seconds counts
   as a failed connection. If the broker
   turns every way of logging in down, it waits six hours before asking again.
 
