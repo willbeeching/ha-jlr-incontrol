@@ -1415,6 +1415,50 @@ class TestStreamedDistances:
         assert seen[-1]["ODOMETER_METER"] == before["ODOMETER_METER"]
         assert link.stats["unconverted"] == 1
 
+    @pytest.mark.parametrize(
+        ("read", "miles"),
+        [
+            # The same distance in whole km, 7670.9 miles, as a number and as
+            # the text some cars get.
+            (12345000, "7671"),
+            ("12345000", "7671"),
+            # Further on, and a correction of more than rounding.
+            (12347000, "7672"),
+            (12340000, "7667"),
+        ],
+    )
+    async def test_a_read_rounded_down_does_not_take_the_odometer_back(
+        self,
+        hass: HomeAssistant,
+        link: DataHubLink,
+        hub: Doubles,
+        read: Any,
+        miles: str,
+    ) -> None:
+        seen = await self.statuses(hass, link)
+        name = "Vehicle.TraveledDistance"
+        link._on_message(TOPIC, in_unit(name, "1794830000000", 7671, "km"))
+        assert seen[-1]["ODOMETER_MILES"] == "7671"
+        status = hub.datahub.status_result
+        status["timestamp"] = "2026-11-17T10:00:00Z"
+        status["Vehicle"]["TraveledDistance"] = read
+        await link._async_read_status()
+        assert seen[-1]["ODOMETER_MILES"] == miles
+        assert link.signals[KEPT][name]["time"].day == 17
+
+    async def test_the_odometer_moves_on_after_a_read_rounded_down(
+        self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
+    ) -> None:
+        # 700 m past the held figure two seconds later: not a drive, but what
+        # the read's whole kilometre left unsaid.
+        seen = await self.statuses(hass, link)
+        name = "Vehicle.TraveledDistance"
+        link._on_message(TOPIC, in_unit(name, "1794830000000", 7671, "km"))
+        hub.datahub.status_result["timestamp"] = "2026-11-17T10:00:00Z"
+        await link._async_read_status()
+        link._on_message(TOPIC, in_unit(name, "2026-11-17T10:00:02Z", 12345978, "km"))
+        assert seen[-1]["ODOMETER_METER"] == "12345978"
+
     async def test_a_lower_odometer_is_not_taken(
         self, hass: HomeAssistant, link: DataHubLink, hub: Doubles
     ) -> None:
