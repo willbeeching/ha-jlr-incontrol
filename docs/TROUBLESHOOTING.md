@@ -4,8 +4,12 @@ Start here rather than with the logs. Most of these look alike from the outside 
 different causes.
 
 Before filing anything: **Settings → Devices & Services → Jaguar Land Rover InControl → ⋮ →
-Download diagnostics**. VIN, registration, IMEI, telematics serial and coordinates are all
-redacted, so it is safe to attach to a public issue.
+Download diagnostics**. VIN, registration, nickname, colour, IMEI, telematics serial, coordinates,
+email addresses and the Data Hub account are all redacted, so it is safe to attach to a public issue.
+Each car appears as `vehicle_` and six characters that mean nothing outside your own Home Assistant.
+What stays is what a fault is found by: the model and year, the car's readings, its climate and
+departure timers, and when it last reported. Home Assistant itself adds a list of your other custom
+integrations.
 
 ---
 

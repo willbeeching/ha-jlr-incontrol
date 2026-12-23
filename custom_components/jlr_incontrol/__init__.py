@@ -9,6 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import instance_id
 from homeassistant.helpers import issue_registry as ir
 
 from .const import (
@@ -21,6 +22,7 @@ from .const import (
     PLATFORMS,
 )
 from .coordinator import JlrCoordinator
+from .redact import set_label_key
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +56,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: JlrConfigEntry) -> bool:
     """Set up JLR from a config entry."""
+    # Before anything is logged, so a car has one label from the start.
+    set_label_key(await instance_id.async_get(hass))
     coordinator = JlrCoordinator(hass, entry)
     # Housekeeping first (the cars on the link, their details), then the
     # link itself, which is where the readings come from.

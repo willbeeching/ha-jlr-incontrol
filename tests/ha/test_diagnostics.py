@@ -24,6 +24,7 @@ from pytest_homeassistant_custom_component.common import (  # noqa: E402
 from custom_components.jlr_incontrol.diagnostics import (  # noqa: E402
     async_get_config_entry_diagnostics,
 )
+from custom_components.jlr_incontrol.redact import vehicle_label  # noqa: E402
 
 
 async def dump(hass: HomeAssistant, entry: MockConfigEntry) -> str:
@@ -59,6 +60,43 @@ class TestNothingIdentifyingGetsOut:
         diagnostics = await async_get_config_entry_diagnostics(hass, entry)
         assert KEPT not in diagnostics["vehicles"]
         assert KEPT not in json.dumps(diagnostics)
+
+    async def test_nor_is_what_the_owner_calls_the_car(
+        self, hass: HomeAssistant, entry: MockConfigEntry, loaded: Doubles
+    ) -> None:
+        # An entry that began on 2.x still holds the portal's nickname.
+        (vehicle,) = entry.runtime_data.data["vehicles"].values()
+        vehicle["attributes"]["nickname"] = "Sam's car"
+        assert "Sam's car" not in await dump(hass, entry)
+
+    async def test_nor_are_the_account_and_the_car_quoted_in_an_error(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        loaded: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        settings = {"account_id": "acct-778899", "client_id": "client-112233"}
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "datahub": settings}
+        )
+        error = f"acct-778899 client-112233 {KEPT.lower()} {REGISTRATION} refused"
+        monkeypatch.setattr(
+            entry.runtime_data.datahub,
+            "diagnostics",
+            lambda: {"stats": {"last_error": error}},
+        )
+        text = await dump(hass, entry)
+        for secret in (*settings.values(), KEPT.lower(), REGISTRATION):
+            assert secret not in text
+        assert "refused" in text
+
+    async def test_the_label_is_the_same_after_a_restart(
+        self, hass: HomeAssistant, entry: MockConfigEntry, loaded: Doubles
+    ) -> None:
+        before = vehicle_label(KEPT)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert vehicle_label(KEPT) == before
 
     async def test_one_car_is_still_followable_through_the_dump(
         self, hass: HomeAssistant, entry: MockConfigEntry, loaded: Doubles

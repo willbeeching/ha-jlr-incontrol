@@ -83,7 +83,8 @@ useful answer, please post it in an issue.**
   is listed in [docs/ENTITIES.md](docs/ENTITIES.md).
 - A `device_tracker` with where the car last reported its position, and the time of that fix.
 - The last journey: distance, duration, average speed and when it ended, where JLR give journeys.
-- Diagnostics download for troubleshooting, with VINs, plates, positions, keys and tokens redacted.
+- Diagnostics download for troubleshooting, with VINs, plates, nicknames, positions, account details, keys and
+  tokens redacted.
 - Distance and pressure unit overrides.
 - More than one car on the account? They all show up automatically.
 
