@@ -174,7 +174,7 @@ Measured on a UK account in November 2026. The integration follows what was meas
 | Access token lifetime | 1 hour | 5 minutes |
 | Refresh token | 14 days | An "Offline" token with no expiry |
 | `Vehicle.TraveledDistance` | km | metres |
-| Rate limits | Headers on every response | No rate-limit headers on any response |
+| Rate limits | Headers on every response | No rate-limit headers on any response; if they ever arrive, diagnostics show them under `rate_limit` |
 | Stream broker | `stream-data.jlr-vcdp.com` | The portal shows `stream-data.b2b-prod.jlr-vcdp.com`, which does not resolve. The docs' host is used, and the portal's tried if it fails. |
 | Stream username | from the portal | The portal shows it in capitals, but shows that whole panel in capitals. The client ID as issued is tried first. |
 

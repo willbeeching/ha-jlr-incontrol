@@ -2498,6 +2498,10 @@ class DataHubLink:
             "topics": self._shape,
             "stream_categories": self._stream_categories,
             "stats": dict(self.stats),
+            # The X-RateLimit-* headers last seen. None: JLR have never sent one.
+            "rate_limit": (
+                dict(self.client.rate_limit) if self.client.rate_limit else None
+            ),
             "vehicles": {
                 vehicle_label(vin): {
                     "last_report": self.reports.get(vin),

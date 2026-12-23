@@ -279,6 +279,8 @@ class FakeDataHub:
         )
         self.login_result: Any = None
         self.poll_results: list[Any] = []
+        # As the real client: None until a response has carried the headers.
+        self.rate_limit: dict[str, str] | None = None
 
     on_rate_limited: Any = None
     before_request: Any = None
