@@ -353,7 +353,8 @@ the user-facing detail; what matters when changing the code:
   `OTHER_UNIT_SECONDS`: 400 km read 643.7 for as long as its 249 miles took. Its
   charging rate comes twice too, labelled `km/hr`, km first (#85), and goes through
   the same log with `rate=True`: km until REST shows otherwise, since no car has
-  sent it in miles alone, and nought or less shown at once.
+  sent it in miles alone, and nought or less shown at once. A second rate for one
+  time that is no match for the first is a correction and never waits.
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;

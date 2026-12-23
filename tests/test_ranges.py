@@ -184,6 +184,41 @@ class TestAChargingRate:
         assert self.rate(("sent", 5, 2), ("sent", 5, 0)).shown() == (0, at(5))
         assert self.rate(("sent", 5, 20), ("sent", 5, 31)).shown() == (31, at(5))
 
+    @pytest.mark.parametrize("known", [True, False])
+    @pytest.mark.parametrize(
+        ("figures", "km"),
+        [
+            ((20, 5), 5),
+            ((20, 19), 19),
+            ((0, 5), 5),
+            ((5, 0), 0),
+            ((20, 31), 31),
+            # A whole pair, and then a correction of it in one unit or in both.
+            ((20, 12, 5), 5),
+            ((20, 12, 19), 19),
+            ((20, 12, 8, 5), 8),
+            ((12, 20, 5, 8), 8),
+            ((20, 12, 0), 0),
+            # And the same again.
+            ((20, 12, 8, 5, 8, 5), 8),
+        ],
+    )
+    def test_a_correction_is_shown_whatever_the_car_has_sent_before(
+        self, known: bool, figures: tuple[float, ...], km: float
+    ) -> None:
+        before: list[Event] = [("sent", 5, 20), ("sent", 5, 12)] if known else []
+        log = self.rate(*before, *(("sent", 10, x) for x in figures))
+        assert log.shown() == (km, at(10))
+        assert not log.is_alone(at(10))
+
+    def test_a_correction_is_km_on_a_car_that_sends_both(self) -> None:
+        # The read came between the two halves, and 12 beside 20 taught miles.
+        log = self.rate(("sent", 0, 12), ("read", 0, 20))
+        assert log.in_miles is True
+        for minutes, figure in ((5, 20), (5, 12), (10, 20), (10, 5)):
+            log.streamed(at(minutes), figure)
+        assert log.shown() == (5, at(10))
+
     def test_half_of_a_pair_waits_once_a_pair_is_known(self) -> None:
         log = self.rate(("sent", 5, 20), ("sent", 5, 12), ("sent", 10, 12))
         assert log.shown() == (20, at(5))

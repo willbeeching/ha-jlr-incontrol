@@ -1003,6 +1003,19 @@ class TestARestartWhileTheCarSaysNothing:
         for figure in reversed(order):
             assert await state_after("10:03:00", figure) == 20
         assert await state_after("10:04:00", 0) == 0
+        # A second that is no match for the first is a correction, and waits
+        # for nothing: the old rate stayed on show, however long was given.
+        for minute, (first, second) in enumerate(((20, 5), (20, 19), (0, 5)), 5):
+            await state_after(f"10:0{minute}:00", first)
+            assert await state_after(f"10:0{minute}:00", second) == second
+            async_fire_time_changed(
+                hass,
+                dt_util.utcnow()
+                + timedelta(seconds=datahub_link.OTHER_UNIT_SECONDS + 1),
+            )
+            await hass.async_block_till_done()
+            rate = hass.states.get("sensor.test_car_charging_rate")
+            assert float(rate.state) == second
         await hass.config_entries.async_unload(entry.entry_id)
 
     @pytest.mark.parametrize(

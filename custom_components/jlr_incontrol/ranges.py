@@ -175,13 +175,21 @@ class RangeLog:
         self.in_miles = self._unit()
         self.in_both = any(self._is_pair(when) for when in self._sent)
 
+    def _pair(self, when: datetime) -> float | None:
+        """The km of a time's figures, where they are one distance in two units.
+
+        Of a rate the last two, as any before them have been corrected.
+        """
+        figures = self._sent.get(when, [])
+        return _both_units(figures[-2:] if self._rate else figures)
+
     def _is_pair(self, when: datetime) -> bool:
         """Whether a time's streamed figures are one distance in both units.
 
         And REST does not say otherwise: where it gave two as well, or another
         distance, they are two reports that happen to be that far apart.
         """
-        km = _both_units(self._sent[when])
+        km = self._pair(when)
         read = {x for x in self._read.get(when, ()) if x is not None}
         return km is not None and (
             not read or (len(read) == 1 and _same(read.pop(), km))
@@ -251,11 +259,13 @@ class RangeLog:
                 return self._read[when][-1], when
             if (km := self._right(when)) is not None:
                 return km, when
-            if (km := _both_units(self._sent.get(when, []))) is not None:
+            if (km := self._pair(when)) is not None:
                 return km, when
             sent = self._sent.get(when, [])
             if len(sent) == 1 or (sent and self._rate):
-                km = None if when in self._held_back else self._learned(sent[-1])
+                km = None
+                if when not in self._held_back:
+                    km = self._learned(sent[-1], alone=len(sent) == 1)
                 if km is not None:
                     return km, when
         return None
@@ -271,7 +281,7 @@ class RangeLog:
         labelled = self._labelled.get(when, ())
         return labelled[0] if len(labelled) == 1 else None
 
-    def _learned(self, figure: float) -> float | None:
+    def _learned(self, figure: float, *, alone: bool) -> float | None:
         """A figure of the doubtful kind in km, None if it is not to be shown.
 
         Which is while the unit is not known, and where it would be the last
@@ -283,16 +293,21 @@ class RangeLog:
         643.7 between two readings of 400. It waits for the other, or for REST.
         Not nought: where both are, the two arrive as one figure, with no other
         to wait for, and it is within a kilometre of right as either.
+
+        Nor a rate that came second and was no match for the first. That is a
+        correction, and waiting for another left the old rate on show for good.
         """
         if figure <= 0 and (self.in_both or self._rate):
             return figure
-        if self.in_both or (self.in_miles is None and not self._rate):
+        if (self.in_both and alone) or (self.in_miles is None and not self._rate):
             return None
         miles = round(figure * KM_PER_MILE, 1)
         km, other = (miles, figure) if self.in_miles else (figure, miles)
         if self._rate:
-            # Which does fall by 38% from one report to the next.
-            return km
+            # Which does fall by 38% from one report to the next. In miles only
+            # on a car that sends nothing else: a read that met half of a pair
+            # had taught that too.
+            return figure if self.in_both else km
         times = sorted({*self._read, *self._labelled}, reverse=True)
         right = (self._right(when) for when in times)
         last = next((km for km in right if km is not None), None)
