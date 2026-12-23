@@ -592,6 +592,20 @@ def _place_odometer(
     return metres, scale, gap > 0
 
 
+def _only_rounded_down(read: Any, held: Any) -> bool:
+    """Whether REST's odometer is the held one, rounded further down.
+
+    REST gives some cars whole kilometres where the stream gave whole miles. A
+    Range Rover Sport streamed 726 miles, REST answered 1,168 km, which is
+    725.8, and the sensor went back a mile. Less than a mile, the coarsest unit
+    either sends, is rounding; any more is a correction, and REST's to make.
+    """
+    number, odometer = _finite(read), _finite(held)
+    if number is None or odometer is None:
+        return False
+    return 0 < odometer - number < _MILE_METRES
+
+
 def _same_value(held: Any, read: Any) -> bool:
     """Whether REST's value and the streamed one say the same thing.
 
@@ -1636,6 +1650,16 @@ class DataHubLink:
                 and not _same_value(held["value"], value)
             ):
                 self._battery_streamed.get(vin, set()).discard(name)
+            if name == _ODOMETER and _only_rounded_down(value, held.get("value")):
+                # As a streamed one that confirms it in whole kilometres: the
+                # car may be up to one past the held figure.
+                slack = max(1000.0, held.get("slack", 1.0))
+                signals[name] = {
+                    "value": held["value"],
+                    "time": snapshot,
+                    "slack": slack,
+                }
+                continue
             signals[name] = {"value": value, "time": snapshot}
         self._note_charge_beside(vin)
         if snapshot:
