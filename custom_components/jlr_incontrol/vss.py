@@ -8,8 +8,9 @@ written against the socket's keys keeps working unchanged, and so do the
 entity ids and their history.
 
 Three things are derived rather than renamed: the odometer in miles (the Data
-Hub sends metres only), the boot's lock word (the Data Hub sends TRUE/FALSE
-where the socket also sent LOCKED/UNLOCKED), and LAST_UPDATED_TIME, which the
+Hub sends metres only), the boot's lock word (the Data Hub's REST answer says
+TRUE/FALSE where the socket also sent LOCKED/UNLOCKED, and its stream says
+LOCKED/UNLOCKED), and LAST_UPDATED_TIME, which the
 socket never reliably carried and the Data Hub stamps on every snapshot.
 
 "DriverSide" in the Data Hub is the socket's LEFT, even on a right-hand-drive
@@ -448,6 +449,18 @@ def current_values(held: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     return values
 
 
+# The boot's lock as each source says it. Only REST's were known at first, and a
+# Range Rover Sport's boot lock read unknown from each streamed lock or unlock
+# until the next read. Any other word stays out: a guess is wrong one way or
+# the other.
+_BOOT_LOCK_WORDS = {
+    "TRUE": "LOCKED",
+    "FALSE": "UNLOCKED",
+    "LOCKED": "LOCKED",
+    "UNLOCKED": "UNLOCKED",
+}
+
+
 def to_status(signals: Mapping[str, Any], reported: str | None) -> dict[str, str]:
     """Socket-shaped status from Data Hub signals.
 
@@ -471,9 +484,9 @@ def to_status(signals: Mapping[str, Any], reported: str | None) -> dict[str, str
         status["ODOMETER"] = status["ODOMETER_METER"] = str(int(metres))
         status["ODOMETER_MILES"] = str(int(metres // METRES_PER_MILE))
 
-    boot = status.get("DOOR_IS_BOOT_LOCKED")
-    if boot in ("TRUE", "FALSE"):
-        status["DOOR_BOOT_LOCK_STATUS"] = "LOCKED" if boot == "TRUE" else "UNLOCKED"
+    boot = _BOOT_LOCK_WORDS.get(status.get("DOOR_IS_BOOT_LOCKED", "").upper())
+    if boot is not None:
+        status["DOOR_BOOT_LOCK_STATUS"] = boot
 
     range_km = _number(signals.get("Vehicle.Powertrain.TractionBattery.Range"))
     if range_km is not None:

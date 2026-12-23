@@ -135,6 +135,28 @@ class RangeLog:
             last = as_miles
         return unit if last is unit else None
 
+    def latest(self, count: int = 8) -> dict[str, list[tuple[str, float | None]]]:
+        """The newest figures of each kind with the car's times, oldest first.
+
+        For diagnostics. A plug-in's units stayed unknown over reads that
+        brought the very report just streamed, and nothing said how far apart
+        the two had stamped its ranges.
+        """
+        kinds: dict[str, Mapping[datetime, Iterable[float | None]]] = {
+            "streamed": self._sent,
+            "labelled": self._labelled,
+            "read": self._read,
+        }
+        return {
+            kind: [
+                (when.isoformat(), figure)
+                for when in sorted(held)[-count:]
+                for figure in held[when]
+            ]
+            for kind, held in kinds.items()
+            if held
+        }
+
     def shown(self) -> tuple[float | None, datetime] | None:
         """The figure to show in km, and its time. None with nothing to show.
 

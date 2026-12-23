@@ -241,7 +241,8 @@ Also measured:
   so the unit is learned per car, from a report that both the stream and a REST read bring: they
   carry the same time, and REST's unit is right. Until then REST's figure is shown, so after a
   restart a car's ranges update with the reads, and live once a read has caught up with a streamed
-  report. Diagnostics list the unit found for each range under `range_units`.
+  report. Diagnostics list the unit found for each range under `range_units`, and
+  the last figures it was judged from, with their times, under `range_reports`.
 - The docs' Vehicle Data and Diagnostics pages list endpoints the published API spec does not:
   `/v1/vehicles/{vin}/alerts`, `/ev/hv-battery` and `/diagnostics`, and a `Capabilities` list on
   vehicle details that includes `live-data-streaming`. Neither car tested returned `Capabilities`,
