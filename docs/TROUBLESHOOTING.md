@@ -111,7 +111,7 @@ with the same time to the second.
 
 Some cars send each range twice in one report, in km and again in miles, both labelled km. Up to
 3.0.3 those counted as two reports and the unit stayed `unknown` for good. Versions after it take the
-km of the two as soon as they arrive, and list the unit as `both`.
+km of the two once both have arrived, and list the unit as `both`.
 
 In 3.0.3 itself a car whose reads send these figures as text lost them instead: total, battery and
 fuel range and distance to service all read unknown. Versions after it read them.

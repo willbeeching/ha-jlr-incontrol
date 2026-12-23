@@ -50,12 +50,13 @@ def _both_units(figures: list[float]) -> float | None:
 
     Taken for two reports, and passed over, they left a car's unit unknown for
     good. Two figures that are not one distance may still be two reports. Each
-    side rounds to a whole unit, so they are that close and no further.
+    side rounds to a whole unit, so they are that close and no further: 2 km,
+    or 1 km of nothing at all, as 0 and 2 were once taken for one distance.
     """
     if len(figures) != 2:
         return None
     miles, km = sorted(figures)
-    return km if abs(miles * KM_PER_MILE - km) <= 2 else None
+    return km if abs(miles * KM_PER_MILE - km) <= (2 if miles else 1) else None
 
 
 def _by_second(
@@ -85,11 +86,9 @@ class RangeLog:
         self._sent: Figures = {}
         # Whether those are miles, None until it is known.
         self.in_miles: bool | None = None
-
-    @property
-    def in_both(self) -> bool:
-        """Whether the newest streamed came in km and in miles."""
-        return bool(self._sent) and _both_units(self._sent[max(self._sent)]) is not None
+        # Whether any held came in km and again in miles. One alone may then be
+        # either, whatever unit had been learned.
+        self.in_both = False
 
     @property
     def unsettled(self) -> bool:
@@ -129,6 +128,19 @@ class RangeLog:
             for old in [at for at in kind if at < since]:
                 del kind[old]
         self.in_miles = self._unit()
+        self.in_both = any(self._is_pair(when) for when in self._sent)
+
+    def _is_pair(self, when: datetime) -> bool:
+        """Whether a time's streamed figures are one distance in both units.
+
+        And REST does not say otherwise: where it gave two as well, or another
+        distance, they are two reports that happen to be that far apart.
+        """
+        km = _both_units(self._sent[when])
+        read = {x for x in self._read.get(when, ()) if x is not None}
+        return km is not None and (
+            not read or (len(read) == 1 and _same(read.pop(), km))
+        )
 
     def _unit(self) -> bool | None:
         """The unit, from the reports both have, oldest first.
@@ -219,7 +231,15 @@ class RangeLog:
         Which is while the unit is not known, and where it would be the last
         figure known right in the other unit: the same car's odometer has come
         in two units a day apart, and the next report that both have will say.
+
+        Nor while the car sends each in both units: the two can come in two
+        messages, and the first, taken in the unit learned before, went to
+        643.7 between two readings of 400. It waits for the other, or for REST.
+        Not nought: where both are, the two arrive as one figure, with no other
+        to wait for, and it is within a kilometre of right as either.
         """
+        if self.in_both:
+            return figure if figure == 0 else None
         if self.in_miles is None:
             return None
         miles = round(figure * KM_PER_MILE, 1)

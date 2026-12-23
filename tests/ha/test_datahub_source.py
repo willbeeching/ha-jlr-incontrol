@@ -104,6 +104,44 @@ class TestStatusFromTheDataHub:
         assert status["LAST_UPDATED_TIME"] == "2026-11-07T09:00:00+00:00"
         assert status["DOOR_BOOT_LOCK_STATUS"] == "LOCKED"
 
+    @pytest.mark.parametrize("learned", [311, 500], ids=["miles", "km"])
+    @pytest.mark.parametrize("order", [(400, 249), (249, 400)])
+    async def test_a_range_sent_in_both_units_never_jumps_on_the_sensor(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        on_datahub: Doubles,
+        learned: int,
+        order: tuple[int, int],
+    ) -> None:
+        # The two halves come in two messages. The sensor went from 400 to
+        # 643.7 or 249 and back, by the unit learned before.
+        link = entry.runtime_data.datahub
+
+        async def state_after(clock: str, figure: int) -> float:
+            signal = {
+                "name": "Vehicle.Powertrain.FuelSystem.Range",
+                "timestamp": f"2026-11-07T{clock}Z",
+                "value": figure,
+                "unit": "km",
+            }
+            link._on_message(
+                f"account/acct-1/vehicles/{KEPT}/status", json.dumps(signal).encode()
+            )
+            await hass.async_block_till_done()
+            return float(hass.states.get("sensor.test_car_fuel_range").state)
+
+        status = on_datahub.datahub.status_result
+        status["timestamp"] = "2026-11-07T10:00:00Z"
+        status["Vehicle"]["Powertrain"]["FuelSystem"]["Range"] = 500
+        await link._async_read_status()
+        assert await state_after("10:00:00", learned) == 500
+        await state_after("10:10:00", 400)
+        assert await state_after("10:10:00", 249) == 400
+        for clock in ("10:20:00", "10:30:00"):
+            for figure in order:
+                assert await state_after(clock, figure) == 400
+
     async def test_readings_count_as_live_while_the_link_is_healthy(
         self, hass: HomeAssistant, entry: MockConfigEntry, on_datahub: Doubles
     ) -> None:

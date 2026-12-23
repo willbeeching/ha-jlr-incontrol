@@ -60,6 +60,61 @@ class TestSentInBothUnits:
         assert log.shown() == (700, at(0))
         assert log.waiting
 
+    @pytest.mark.parametrize("unit", [[], [("sent", -60, 311)], [("sent", -60, 500)]])
+    @pytest.mark.parametrize("order", [(400, 249), (249, 400)])
+    def test_the_first_of_two_messages_is_never_shown_alone(
+        self, unit: list[Event], order: tuple[float, float]
+    ) -> None:
+        # Whichever unit had been learned before, half of the cases were wrong
+        # in it: 643.7 or 249 between two readings of 400.
+        log = log_of(*unit, ("read", -60, 500), ("sent", 0, 400), ("sent", 0, 249))
+        for minutes in (10, 20):
+            held = log.shown()
+            assert held is not None
+            assert held[0] == 400
+            log.streamed(at(minutes), order[0])
+            assert log.shown() == held
+            assert log.waiting
+            log.streamed(at(minutes), order[1])
+            assert log.shown() == (400, at(minutes))
+            assert not log.waiting
+
+    def test_one_that_is_left_alone_waits_for_rest(self) -> None:
+        log = log_of(("sent", 0, 400), ("sent", 0, 249), ("sent", 10, 240))
+        assert log.shown() == (400, at(0))
+        log.read(at(10), 386)
+        assert log.shown() == (386, at(10))
+
+    @pytest.mark.parametrize("read", [[400, 249], [249], [600]])
+    def test_two_that_rest_says_are_two_do_not_make_a_pair(
+        self, read: list[float]
+    ) -> None:
+        log = log_of(("sent", 10, 400), ("sent", 10, 249))
+        assert log.in_both
+        for figure in read:
+            log.read(at(10), figure)
+        assert not log.in_both
+
+    def test_nought_is_the_same_in_both_and_has_nothing_to_wait_for(self) -> None:
+        log = log_of(("read", 0, 3), ("sent", 5, 2), ("sent", 5, 1))
+        log.streamed(at(10), 0)
+        log.streamed(at(10), 0)
+        assert log.shown() == (0, at(10))
+        assert not log.waiting
+
+    @pytest.mark.parametrize("order", [(0, 2), (2, 0)])
+    def test_nought_and_two_are_not_one_distance(
+        self, order: tuple[float, float]
+    ) -> None:
+        log = log_of(("read", 0, 0), *(("sent", 10, x) for x in order))
+        assert log.shown() == (0, at(0))
+        assert not log.in_both
+
+    @pytest.mark.parametrize(("miles", "km"), [(0, 1), (1, 2), (2, 3)])
+    def test_the_shortest_distances_are_still_read(self, miles: int, km: int) -> None:
+        log = log_of(("read", 0, 9), ("sent", 10, miles), ("sent", 10, km))
+        assert shown(log) == km
+
     @pytest.mark.parametrize("figures", [(500, 490), (500, 320), (500, 311, 305)])
     def test_figures_that_are_not_one_distance_are_passed_over(
         self, figures: tuple[float, ...]
@@ -399,6 +454,28 @@ def test_no_figure_is_ever_shown_in_the_wrong_unit(in_miles: bool) -> None:
             late.clear()
         settled += log.in_miles is in_miles
     assert settled == 200
+
+
+def test_a_car_that_sends_both_is_right_after_every_message() -> None:
+    """Each half in its own message, in any order, and REST in between."""
+    for seed in range(200):
+        rng = random.Random(seed)
+        log = log_of(("sent", -5, 500), ("sent", -5, 311))
+        true, late = {at(-5): 500.0}, []
+        for (kind, minutes, figure), km in drive(rng, False, 60):
+            true[at(minutes)] = km
+            late.append((kind, minutes, figure))
+            if kind == "sent":
+                late.append((kind, minutes, float(round(km / KM_PER_MILE))))
+            if rng.random() < 0.3:
+                continue
+            rng.shuffle(late)
+            for what, when, x in late:
+                (log.read if what == "read" else log.streamed)(at(when), x)
+                now = log.shown()
+                assert now is not None
+                assert now[0] == pytest.approx(true[now[1]], abs=1.4)
+            late.clear()
 
 
 @pytest.mark.parametrize("in_miles", [True, False])

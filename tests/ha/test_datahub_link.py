@@ -1657,6 +1657,34 @@ class TestStreamedRanges:
         (car,) = link.diagnostics()["vehicles"].values()
         assert car["range_units"] == {self.TOTAL: "both", self.ELECTRIC: "both"}
 
+    @pytest.mark.parametrize("learned", [311, 500], ids=["miles", "km"])
+    @pytest.mark.parametrize("order", [(400, 249), (249, 400)])
+    async def test_a_range_holds_between_the_two_messages(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        learned: int,
+        order: tuple[int, int],
+    ) -> None:
+        # 400, 643.7 and 400 again, or 249 between them, by the unit learned
+        # before: an automation acts on the one in the middle.
+        link, _ = await self._link(hass, linked, hub)
+        seen: list[str] = []
+        link._on_status = lambda _, status, _t: seen.append(
+            status["DISTANCE_TO_EMPTY_TOTAL"]
+        )
+        self._answers(hub, "10:00:00", 500, 80)
+        await link._async_read_status()
+        self._stream(link, "10:00:00", learned)
+        for total in (400, 249):
+            self._stream(link, "10:10:00", total)
+        assert seen[-1] == "400"
+        for when in ("10:20:00", "10:30:00"):
+            for total in order:
+                self._stream(link, when, total)
+                assert seen[-1] == "400"
+
     async def test_ranges_rest_sends_as_text_are_read(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
