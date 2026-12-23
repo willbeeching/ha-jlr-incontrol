@@ -106,6 +106,10 @@ with the same time to the second.
 In 3.0.3 itself a car whose reads send these figures as text lost them instead: total, battery and
 fuel range and distance to service all read unknown. Versions after it read them.
 
+Some cars stream the charging rate twice in one report, in km per hour and again in miles. Up to 3.0.3
+**Charging rate** fell to the miles figure with each streamed report and rose again with each read.
+Versions after it keep the km one.
+
 ## "Distances are in miles, or a unit I changed goes back"
 
 Before 1.8.0 every distance sensor was created in miles whatever your unit system, and a unit

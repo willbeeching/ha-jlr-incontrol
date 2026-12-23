@@ -1607,6 +1607,41 @@ class TestStreamedRanges:
             link._on_message(TOPIC, in_unit(self.TOTAL, later, 340, "miles"))
             assert seen[-1]["DISTANCE_TO_EMPTY_TOTAL"] == "547.2"
 
+    @pytest.mark.parametrize(
+        ("figures", "shown"),
+        [
+            ((20, 12), "20"),
+            ((12, 20), "20"),
+            (("20", "12", "20", "12"), "20"),
+            # Not one rate in two units: the last given, as for any signal.
+            ((20, 5), "5"),
+            ((20, 19), "19"),
+            ((20, 20), "20"),
+        ],
+    )
+    async def test_a_charging_rate_sent_in_both_units_is_the_km_one(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        figures: tuple[Any, ...],
+        shown: str,
+    ) -> None:
+        # The miles one came last, and was shown until the next read (#75).
+        seen: list[dict[str, str]] = []
+        link = DataHubLink(hass, linked, on_status=lambda _, s, _t: seen.append(s))
+        self._answers(hub, "09:00:00", 610, 80)
+        await link._async_read_status()
+        name = "Vehicle.Powertrain.TractionBattery.Charging.ChargeRate"
+        for figure in figures:
+            link._on_message(
+                EV_TOPIC, in_unit(name, "2026-11-07T10:00:00Z", figure, "km/hr")
+            )
+        assert seen[-1]["EV_CHARGING_RATE_KM_PER_HOUR"] == shown
+        # A later report is a new rate, whatever it is of the last one.
+        link._on_message(EV_TOPIC, in_unit(name, "2026-11-07T10:05:00Z", 12, "km/hr"))
+        assert seen[-1]["EV_CHARGING_RATE_KM_PER_HOUR"] == "12"
+
     async def test_a_range_in_a_unit_not_known_here_is_left_for_rest(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
