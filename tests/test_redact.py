@@ -131,6 +131,37 @@ class TestOwnerShapedText:
         assert scrub_text(text) == text
 
 
+class TestCoordinates:
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"lat": 51.5, "lng": -0.12},
+            {"startCoordinates": "51.5 -0.12"},
+            {"error": "GET /near?lat=51.5&lon=-0.12 answered 500"},
+            {"error": '{"latitude": 51.5, "longitude": -0.12}'},
+        ],
+    )
+    def test_are_masked_however_they_are_written(self, payload: dict) -> None:
+        text = json.dumps(scrub(payload))
+        assert "51.5" not in text
+        assert "0.12" not in text
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"DOOR_BOOT_POSITION": "CLOSED"},
+            {"Vehicle.Cabin.Door.Row1.DriverSide.Window.Position": "none"},
+            {"location": {"vehicle_1a2b3c": "permitted"}},
+            {"position_stale": False},
+            {"Vehicle.CurrentLocation.Heading": 270},
+            {"TYRE_FLAT": 0},
+            {"note": "platform 12, flat 3"},
+        ],
+    )
+    def test_what_only_sounds_like_one_is_left(self, payload: dict) -> None:
+        assert scrub(payload) == payload
+
+
 class TestKnownValues:
     def test_go_wherever_they_are(self) -> None:
         value = {"a": ["refused for ACC-778899"], "acc-778899": 1, "n": 2}

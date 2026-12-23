@@ -73,7 +73,10 @@ _SENSITIVE_FRAGMENTS = (
     # certificate is public, but it is paired with this one account.
     "PRIVATEKEY",
     "CERTIFICATE",
+    "COORDINATE",
 )
+# Short names for a coordinate, matched whole: as a suffix LAT is in FLAT.
+_SENSITIVE_NAMES = frozenset(("LAT", "LON", "LNG", "LATLON", "LATLNG"))
 
 # A VIN is exactly 17 characters and never uses I, O or Q — they are excluded
 # from the standard so they cannot be misread as 1 and 0. Catching the shape
@@ -95,6 +98,11 @@ _UUID_RE = re.compile(
 # may quote back. Four decimals is about ten metres: a front door.
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _COORDINATES_RE = re.compile(r"-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}")
+# One alone, by the name before it: a query string, or JSON quoted as text.
+_COORDINATE_RE = re.compile(
+    r"\b((?:lat|lon)(?:itude|gitude)?|lng)(\W{1,5}?)-?\d{1,3}(?:\.\d+)?\b",
+    re.IGNORECASE,
+)
 
 # Shorter than this, a known value is as likely to be part of something else.
 _KNOWN_LENGTH = 5
@@ -132,8 +140,10 @@ def _is_sensitive(key: Any) -> bool:
     if not isinstance(key, str):
         return False
     normalised = "".join(c for c in key.upper() if c.isalnum())
-    return normalised.endswith(_SENSITIVE_SUFFIXES) or any(
-        fragment in normalised for fragment in _SENSITIVE_FRAGMENTS
+    return (
+        normalised in _SENSITIVE_NAMES
+        or normalised.endswith(_SENSITIVE_SUFFIXES)
+        or any(fragment in normalised for fragment in _SENSITIVE_FRAGMENTS)
     )
 
 
@@ -148,7 +158,7 @@ def scrub_text(text: str) -> str:
     """
     for shape in (_VIN_RE, _UUID_RE, _EMAIL_RE, _COORDINATES_RE):
         text = shape.sub(REDACTED, text)
-    return text
+    return _COORDINATE_RE.sub(rf"\1\2{REDACTED}", text)
 
 
 def scrub_known(value: Any, known: Iterable[Any]) -> Any:
