@@ -31,6 +31,7 @@ from custom_components.jlr_incontrol.datahub import (
     DataHubExpired,
     DataHubForbidden,
     DataHubRateLimited,
+    DataHubSlowDown,
     DeviceLogin,
     certificate_expiry,
     generate_credentials,
@@ -247,12 +248,21 @@ class TestTheDeviceSignIn:
             await client.async_start_device_login()
         assert not isinstance(raised.value, DataHubAuthError)
 
-    @pytest.mark.parametrize("error", ["authorization_pending", "slow_down"])
     async def test_waiting_for_the_owner_is_none(
-        self, credentials: datahub.Credentials, error: str
+        self, credentials: datahub.Credentials
     ) -> None:
-        client, _ = make(credentials, FakeResponse(400, {"error": error}))
+        client, _ = make(
+            credentials, FakeResponse(400, {"error": "authorization_pending"})
+        )
         assert await client.async_poll_device_login(login()) is None
+
+    async def test_being_told_to_slow_down_is_said(
+        self, credentials: datahub.Credentials
+    ) -> None:
+        # Read as still pending, the interval never grew (RFC 8628 3.5).
+        client, _ = make(credentials, FakeResponse(400, {"error": "slow_down"}))
+        with pytest.raises(DataHubSlowDown):
+            await client.async_poll_device_login(login())
 
     @pytest.mark.parametrize(
         ("error", "raised"),

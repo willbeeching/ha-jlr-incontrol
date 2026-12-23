@@ -77,6 +77,14 @@ class DataHubExpired(DataHubError):
     """The device code ran out before the owner approved it."""
 
 
+class DataHubSlowDown(DataHubError):
+    """The sign-in poll came too soon.
+
+    RFC 8628 3.5: the interval grows by 5 seconds, for this and every later
+    poll. Answered as still pending, it never grew.
+    """
+
+
 class DataHubForbidden(DataHubError):
     """Signed in, but not allowed this vehicle or this category."""
 
@@ -403,8 +411,10 @@ class DataHubClient:
         if status == 200:
             return _tokens(body)
         error = body.get("error")
-        if error in ("authorization_pending", "slow_down"):
+        if error == "authorization_pending":
             return None
+        if error == "slow_down":
+            raise DataHubSlowDown("JLR asked for slower polling")
         if error == "access_denied":
             raise DataHubDenied("the sign-in was declined")
         if error == "expired_token":

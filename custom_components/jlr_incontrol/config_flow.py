@@ -66,6 +66,7 @@ from .datahub import (
     DataHubError,
     DataHubExpired,
     DataHubRateLimited,
+    DataHubSlowDown,
     DeviceLogin,
     Tokens,
     certificate_expiry,
@@ -350,6 +351,10 @@ class DataHubLinker:
                 # Asked to slow down while the owner approves: the next poll
                 # waits as long as JLR asked, not five seconds more.
                 interval = max(interval, err.retry_after)
+                continue
+            except DataHubSlowDown:
+                # Not a failed poll: the code is good, we are only early.
+                interval += 5
                 continue
             except DataHubError as err:
                 # A dropped poll is not a refusal; the code is still good.
