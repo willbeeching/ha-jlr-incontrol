@@ -56,6 +56,8 @@ def _both_units(figures: list[float]) -> float | None:
     if len(figures) != 2:
         return None
     miles, km = sorted(figures)
+    if miles < 0:
+        return None
     return km if abs(miles * KM_PER_MILE - km) <= (2 if miles else 1) else None
 
 
@@ -77,7 +79,13 @@ class RangeLog:
     one was then set aside, what came back was an older figure than the null.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, rate: bool = False) -> None:
+        # A charging rate, in distance per hour. It changes from one report to
+        # the next and stops at nought, and no car has sent it in miles alone:
+        # it is km until REST says otherwise, rather than nothing until REST
+        # says, and of two for one time that are not one rate the last is a
+        # correction.
+        self._rate = rate
         # REST's, in km, None where it gave a null.
         self._read: dict[datetime, list[float | None]] = {}
         # Streamed with a label that is right, in km.
@@ -96,7 +104,12 @@ class RangeLog:
     @property
     def unsettled(self) -> bool:
         """Whether the stream sends this in a unit not known yet."""
-        return bool(self._sent) and self.in_miles is None and not self.in_both
+        return (
+            bool(self._sent)
+            and self.in_miles is None
+            and not self.in_both
+            and not self._rate
+        )
 
     @property
     def waiting(self) -> bool:
@@ -117,13 +130,13 @@ class RangeLog:
 
         Not once the car is known to send both, when one alone is not shown at
         all, nor where a figure right in km settles it. Nor nought, the same in
-        either unit.
+        either unit, or less, which is how a rate says that it has none.
         """
         figures = self._sent.get(when, [])
         return (
             not self.in_both
             and len(figures) == 1
-            and figures[0] != 0
+            and figures[0] > 0
             and when not in self._read
             and self._right(when) is None
         )
@@ -240,8 +253,9 @@ class RangeLog:
                 return km, when
             if (km := _both_units(self._sent.get(when, []))) is not None:
                 return km, when
-            if len(self._sent.get(when, ())) == 1 and when not in self._held_back:
-                km = self._learned(self._sent[when][0])
+            sent = self._sent.get(when, [])
+            if len(sent) == 1 or (sent and self._rate):
+                km = None if when in self._held_back else self._learned(sent[-1])
                 if km is not None:
                     return km, when
         return None
@@ -270,12 +284,15 @@ class RangeLog:
         Not nought: where both are, the two arrive as one figure, with no other
         to wait for, and it is within a kilometre of right as either.
         """
-        if self.in_both:
-            return figure if figure == 0 else None
-        if self.in_miles is None:
+        if figure <= 0 and (self.in_both or self._rate):
+            return figure
+        if self.in_both or (self.in_miles is None and not self._rate):
             return None
         miles = round(figure * KM_PER_MILE, 1)
         km, other = (miles, figure) if self.in_miles else (figure, miles)
+        if self._rate:
+            # Which does fall by 38% from one report to the next.
+            return km
         times = sorted({*self._read, *self._labelled}, reverse=True)
         right = (self._right(when) for when in times)
         last = next((km for km in right if km is not None), None)

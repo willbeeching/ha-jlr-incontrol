@@ -150,6 +150,47 @@ class TestSentInBothUnits:
         assert shown(log_of(*pair, ("read", 10, None))) is None
 
 
+class TestAChargingRate:
+    """Km until REST says otherwise, and never held against the last one."""
+
+    @staticmethod
+    def rate(*events: Event) -> RangeLog:
+        log = RangeLog(rate=True)
+        for kind, when, figure in events:
+            getattr(log, {"sent": "streamed"}.get(kind, kind))(at(when), figure)
+        return log
+
+    def test_it_is_live_with_no_unit_learned(self) -> None:
+        log = self.rate(("read", 0, 20), ("sent", 10, 40))
+        assert log.shown() == (40, at(10))
+        assert not log.unsettled
+        # Down to what 20 is in miles: a rate that fell, on a car sending km.
+        log.streamed(at(20), 12)
+        assert log.shown() == (12, at(20))
+
+    def test_one_sent_in_miles_alone_is_learned(self) -> None:
+        log = self.rate(("read", 0, 20), ("sent", 0, 12), ("sent", 10, 5))
+        assert log.in_miles is True
+        assert log.shown() == (8.0, at(10))
+
+    @pytest.mark.parametrize("figure", [0, -1])
+    def test_none_at_all_is_said_at_once(self, figure: int) -> None:
+        for pair in ([], [("sent", 5, 20), ("sent", 5, 12)]):
+            log = self.rate(("read", 0, 20), *pair, ("sent", 10, figure))
+            assert not log.is_alone(at(10))
+            assert log.shown() == (figure, at(10))
+
+    def test_the_last_of_two_that_are_not_one_rate_is_shown(self) -> None:
+        assert self.rate(("sent", 5, 2), ("sent", 5, 0)).shown() == (0, at(5))
+        assert self.rate(("sent", 5, 20), ("sent", 5, 31)).shown() == (31, at(5))
+
+    def test_half_of_a_pair_waits_once_a_pair_is_known(self) -> None:
+        log = self.rate(("sent", 5, 20), ("sent", 5, 12), ("sent", 10, 12))
+        assert log.shown() == (20, at(5))
+        log.streamed(at(10), 20)
+        assert log.shown() == (20, at(10))
+
+
 class TestTheUnit:
     def test_until_a_report_is_had_from_both_rest_is_shown(self) -> None:
         log = log_of(("read", 0, 610), ("sent", 10, 379))

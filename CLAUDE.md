@@ -351,7 +351,9 @@ the user-facing detail; what matters when changing the code:
   (`in_both`), one alone waits for its other half or REST, except nought. Before
   one is, nothing says that a second is coming, so one alone is held off show for
   `OTHER_UNIT_SECONDS`: 400 km read 643.7 for as long as its 249 miles took. Its
-  charging rate comes twice too, labelled `km/hr`, km first (#85).
+  charging rate comes twice too, labelled `km/hr`, km first (#85), and goes through
+  the same log with `rate=True`: km until REST shows otherwise, since no car has
+  sent it in miles alone, and nought or less shown at once.
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;

@@ -482,6 +482,8 @@ def _as_signal(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_CHARGE_RATE = "Vehicle.Powertrain.TractionBattery.Charging.ChargeRate"
+
 # Distances, in the unit REST sends each one in, which is the unit the status
 # keys were built on. The stream names its own unit; for these it is "km",
 # and the numbers agree with REST's. Converted on the way in, so everything
@@ -493,18 +495,22 @@ _REST_DISTANCE_METRES = {
     "Vehicle.Service.DistanceToService": 1000.0,
     "Vehicle.Powertrain.CombustionEngine.Diesel.ExhaustFluid.Service."
     "DistanceToService": 1000.0,
+    # Range added per hour, which comes in either unit as the ranges do (#75).
+    _CHARGE_RATE: 1000.0,
 }
 _UNIT_METRES = {
     **dict.fromkeys(("m", "meter", "meters", "metre", "metres"), 1.0),
     **dict.fromkeys(("km", "kilometer", "kilometers", "kilometre", "kilometres"), 1e3),
     **dict.fromkeys(("mi", "mile", "miles"), _KM_PER_MILE * 1000),
+    # The charging rate's, each per hour.
+    **dict.fromkeys(("km/h", "km/hr", "kmh", "kph"), 1e3),
+    **dict.fromkeys(("mph", "mi/h", "mi/hr"), _KM_PER_MILE * 1000),
 }
 _MILE_METRES = _KM_PER_MILE * 1000
 # How long a streamed range waits for the same one in the other unit. Some cars
 # send each in km and in miles, and nothing in the first of the two says that
 # there is another: 400 km was shown as 643.7 until its 249 miles came.
 OTHER_UNIT_SECONDS = 10.0
-_CHARGE_RATE = "Vehicle.Powertrain.TractionBattery.Charging.ChargeRate"
 _UNCONVERTIBLE = object()
 
 # The odometer is the exception: its unit on the stream cannot be read from
@@ -643,20 +649,6 @@ def _same_value(held: Any, read: Any) -> bool:
 
 def _labelled_km(unit: Any) -> bool:
     return _UNIT_METRES.get(str(unit or "").strip().lower()) == 1000.0
-
-
-def _rate_in_miles(value: Any, held: Any) -> bool:
-    """Whether a charging rate is the held one again, in miles.
-
-    A Range Rover Sport PHEV streams it twice in one report, in km and then in
-    miles, both labelled km/hr and stamped the same millisecond. The last was
-    kept, so the sensor fell to its figure in miles until the next read (#75).
-    Each is rounded to a whole unit, so they are that close and no further.
-    """
-    miles, km = _finite(value), _finite(held)
-    if miles is None or km is None or miles >= km:
-        return False
-    return abs(miles * _KM_PER_MILE - km) <= 2
 
 
 def _in_rest_units(name: str, value: Any, unit: Any) -> Any:
@@ -2307,13 +2299,6 @@ class DataHubLink:
                     "Data Hub %s %s not taken, in %s", vehicle_label(vin), name, unit
                 )
                 continue
-            if (
-                name == _CHARGE_RATE
-                and when
-                and when == held
-                and _rate_in_miles(value, before.get("value"))
-            ):
-                continue
             # A redelivery is the same reading, and keeps the true charge that
             # went with it: taken afresh it was paired with a newer REST one,
             # and put the old displayed charge back on show.
@@ -2364,7 +2349,10 @@ class DataHubLink:
                 self._emit_position(vin)
 
     def _range(self, vin: str, name: str) -> RangeLog:
-        return self._ranges.setdefault(vin, {}).setdefault(name, RangeLog())
+        logs = self._ranges.setdefault(vin, {})
+        if name not in logs:
+            logs[name] = RangeLog(rate=name == _CHARGE_RATE)
+        return logs[name]
 
     def _streamed_range(
         self, vin: str, name: str, item: dict[str, Any], when: datetime

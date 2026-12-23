@@ -959,6 +959,52 @@ class TestARestartWhileTheCarSaysNothing:
             for key in keys
         }
 
+    @pytest.mark.parametrize("order", [(12, 20), (20, 12)])
+    async def test_a_charging_rate_never_dips_between_its_two_units(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
+        order: tuple[int, int],
+    ) -> None:
+        # In two messages, miles first, the sensor went 12, 20, 12, 20.
+        answer = {
+            "timestamp": "2026-11-07T09:00:00Z",
+            "Vehicle": {
+                "Powertrain": {
+                    "TractionBattery": {
+                        "StateOfCharge": {"Current": 64},
+                        "Charging": {"IsCharging": True, "ChargeRate": 20},
+                    }
+                }
+            },
+        }
+        await self._start(hass, entry, hub, monkeypatch, answer)
+        link = entry.runtime_data.datahub
+
+        async def state_after(clock: str, figure: int) -> float:
+            signal = {
+                "name": datahub_link._CHARGE_RATE,
+                "timestamp": f"2026-11-07T{clock}Z",
+                "value": figure,
+                "unit": "km/hr",
+            }
+            link._on_message(
+                f"account/acct-1/vehicles/{KEPT}/ev", json.dumps(signal).encode()
+            )
+            await hass.async_block_till_done()
+            return float(hass.states.get("sensor.test_car_charging_rate").state)
+
+        for clock in ("10:00:00", "10:01:00", "10:02:00"):
+            for figure in order:
+                assert await state_after(clock, figure) == 20
+        # Which way round they come may change, and it stops at once.
+        for figure in reversed(order):
+            assert await state_after("10:03:00", figure) == 20
+        assert await state_after("10:04:00", 0) == 0
+        await hass.config_entries.async_unload(entry.entry_id)
+
     @pytest.mark.parametrize(
         ("ev", "lost"),
         [
