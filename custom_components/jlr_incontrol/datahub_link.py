@@ -1066,6 +1066,9 @@ class DataHubLink:
             except Exception:  # noqa: BLE001 - a background loop must not die
                 delay = min(delay * 2, RECONNECT_CEILING)
                 _LOGGER.exception("unexpected failure in the Data Hub stream")
+            # Whatever brought us here, there is no session: a renewal that
+            # failed before reaching the broker still reads connected.
+            self._set_connected(False)
             # Jitter, so a fleet of installations that all lost the broker at
             # the same moment do not all come back at the same moment.
             await self._pause(delay * random.uniform(1.0, 1.2))
@@ -1778,6 +1781,7 @@ class DataHubLink:
                 login_refused = False
                 for shape, topics in self._topic_sets(account):
                     started = time.monotonic()
+                    renewing = False
                     try:
                         reason = await run_session(
                             host=host,
@@ -1798,6 +1802,7 @@ class DataHubLink:
                             on_refused=self._on_refused,
                             max_seconds=SESSION_SECONDS,
                         )
+                        renewing = time.monotonic() - started >= SESSION_SECONDS
                     except MqttDropped as err:
                         last_error = err
                         self.stats["last_rejection"] = f"{login.label}, {shape}: {err}"
@@ -1835,7 +1840,12 @@ class DataHubLink:
                         verdict = "unreachable"
                         break
                     finally:
-                        self._set_connected(False)
+                        # Left on schedule, the next session follows at once:
+                        # the stream sensor read disconnected every hour for
+                        # what is not an outage. _async_run says so if the
+                        # renewal then fails.
+                        if not renewing:
+                            self._set_connected(False)
                     lasted = time.monotonic() - started
                     self.stats["last_session_seconds"] = round(lasted)
                     self.stats["last_session_end"] = reason

@@ -457,6 +457,95 @@ class TestTheLoop:
         await run(link)
         assert datahub_link.RECONNECT_FLOOR * 2 <= pause.waits[0] < pause.waits[1]
 
+    async def _renewal(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+        after: Callable[[DataHubLink], None],
+        second: Any = "closed by broker",
+    ) -> list[bool]:
+        """What the stream sensor shows over a full session and the next.
+
+        ``after`` runs as the first session ends; ``second`` is how the next
+        attempt at the broker ends, before subscribing if it is an exception.
+        """
+        link, _ = bare_link(hass, entry, 1)
+        now = [1000.0]
+        monkeypatch.setattr(
+            datahub_link,
+            "time",
+            type("FakeTime", (), {"monotonic": lambda: now[0], "time": time.time}),
+        )
+        shown: list[bool] = []
+        link.async_add_listener(lambda: shown.append(link.connected))
+        sessions = 0
+
+        async def session(**kwargs: Any) -> str:
+            nonlocal sessions
+            sessions += 1
+            if sessions == 1:
+                kwargs["on_subscribed"]()
+                now[0] += datahub_link.SESSION_SECONDS
+                after(link)
+                return "time limit"
+            if isinstance(second, Exception):
+                raise second
+            shown.append(link.connected)
+            kwargs["on_subscribed"]()
+            return str(second)
+
+        monkeypatch.setattr(datahub_link, "run_session", session)
+        await run(link)
+        return shown
+
+    async def test_a_renewal_does_not_show_as_disconnected(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        shown = await self._renewal(hass, linked, monkeypatch, lambda link: None)
+        # On, still on as the second session starts, and off only when that
+        # one is cut short.
+        assert shown == [True, True, False]
+
+    async def test_a_renewal_the_broker_does_not_answer_shows(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        shown = await self._renewal(
+            hass, linked, monkeypatch, lambda link: None, MqttError("no answer")
+        )
+        assert shown == [True, False]
+
+    @pytest.mark.parametrize(
+        "failure",
+        [DataHubError("503"), DataHubRateLimited(60), DataHubForbidden("off")],
+        ids=["down", "rate limited", "switched off"],
+    )
+    async def test_a_renewal_without_a_token_shows(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        monkeypatch: pytest.MonkeyPatch,
+        failure: Exception,
+    ) -> None:
+        def refuse(link: DataHubLink) -> None:
+            hub.datahub.stream_result = failure
+
+        shown = await self._renewal(hass, linked, monkeypatch, refuse)
+        assert shown[0] is True
+        assert shown[-1] is False
+
     async def test_a_session_that_dies_at_once_backs_off(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
     ) -> None:
