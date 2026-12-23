@@ -524,12 +524,18 @@ def _finite(value: Any) -> float | None:
     NaN, an infinity, and an integer too big for a float are not readings,
     and each raised once it reached rounding: the rest of the message was
     lost and the stream session closed with it.
+
+    A number sent as text is one. Read as nothing, a REST range goes into its
+    log as a null, which outranks the stream and teaches it no unit. That is
+    the likely reason a Range Rover Sport PHEV lost all of its ranges and its
+    distance to service from its first read on 3.0.3 (#75): the answer itself
+    was not seen, but text gives exactly that.
     """
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
         return None
     try:
         number = float(value)
-    except OverflowError:
+    except (OverflowError, ValueError):
         return None
     return number if math.isfinite(number) else None
 
@@ -611,8 +617,6 @@ def _in_rest_units(name: str, value: Any, unit: Any) -> Any:
     """
     rest = _REST_DISTANCE_METRES.get(name)
     if rest is None or not unit or isinstance(value, bool):
-        return value
-    if not isinstance(value, int | float):
         return value
     sent = _UNIT_METRES.get(str(unit).strip().lower())
     number = _finite(value)
@@ -2248,7 +2252,11 @@ class DataHubLink:
         )
 
     def diagnostics(self) -> dict[str, Any]:
-        """What the link has seen, without values or identifiers."""
+        """What the link has seen, without identifiers.
+
+        And without values, but for the ranges: a figure is what tells miles
+        from kilometres.
+        """
         return {
             "connected": self.connected,
             "signed_out": self.signed_out,
@@ -2276,6 +2284,12 @@ class DataHubLink:
                         ]
                         for name, log in sorted(self._ranges.get(vin, {}).items())
                         if log.in_miles is not None or log.unsettled
+                    },
+                    # And what that was judged from, the times above all: only
+                    # a streamed one and a read of the same second say.
+                    "range_reports": {
+                        name: log.latest()
+                        for name, log in sorted(self._ranges.get(vin, {}).items())
                     },
                     # The latest fix's time on its own key: under the signal
                     # names it is redacted with the coordinates it belongs to.

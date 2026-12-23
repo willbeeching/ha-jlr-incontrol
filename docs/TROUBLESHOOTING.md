@@ -103,7 +103,12 @@ tell from the odometer which unit a figure was in, and still showed the drop on 
 From 3.0.3 the unit is learned from a report that both the stream and a normal read bring, and until
 then only the normal reads are shown. So for a while after a restart the ranges update every 15 to
 60 minutes rather than live. Diagnostics list the unit found for each range under `range_units`;
-`unknown` means no read has caught up with a streamed report yet.
+`unknown` means no read has caught up with a streamed report yet. `range_reports` beside it lists the
+last figures of each range with the car's times, streamed and read: a unit is learned only from two
+with the same time to the second.
+
+In 3.0.3 itself a car whose reads send these figures as text lost them instead: total, battery and
+fuel range and distance to service all read unknown. Versions after it read them.
 
 ## "Distances are in miles, or a unit I changed goes back"
 
