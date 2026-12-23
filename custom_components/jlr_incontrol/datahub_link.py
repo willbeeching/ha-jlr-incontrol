@@ -177,8 +177,6 @@ _WITHOUT_EV = {
     "each car, status and EV": "each car, status",
 }
 _WITH_EV = {base: with_ev for with_ev, base in _WITHOUT_EV.items()}
-# The layouts that gave up on position for every car.
-_WITHOUT_POSITION = ("each car, status and EV", "each car, status")
 # A displayed charge and a true charge sent this close together belong to
 # each other; see vss.current_values.
 _CHARGE_TOGETHER = 60.0
@@ -764,7 +762,7 @@ class DataHubLink:
         self._accepted: _Login | None = None
         # The topic layout that the broker let us subscribe with.
         self._shape: str | None = None
-        # The cars position was asked for when that layout was chosen.
+        # The cars to ask for position when the layouts were last tried.
         self._shape_position: set[str] = set()
         # What JLR last answered per car for "ev" and "position", kept in the
         # entry so that a restart need not wait to be told again. Not loaded
@@ -1176,6 +1174,11 @@ class DataHubLink:
             self._tokens = tokens
             if tokens.vehicles:
                 self.vehicles = tokens.vehicles
+                # A car taken off the link and put back later is asked about
+                # again: its old answers stood for current ones at the start.
+                self._allowed = {
+                    v: a for v, a in self._allowed.items() if v in self.vehicles
+                }
             if tokens.account_id:
                 self.account_id = tokens.account_id
             self._persist(tokens)
@@ -1196,20 +1199,30 @@ class DataHubLink:
             DATAHUB_VEHICLES: self.vehicles,
             DATAHUB_ACCOUNT_ID: self.account_id,
         }
+        if DATAHUB_ALLOWED in settings:
+            updated[DATAHUB_ALLOWED] = self._allowed_to_keep()
         if updated != settings:
             self.hass.config_entries.async_update_entry(
                 self.entry, data={**self.entry.data, CONF_DATAHUB: updated}
             )
+
+    def _allowed_to_keep(self) -> dict[str, dict[str, bool]]:
+        """JLR's answers for the cars on the link, as the entry is given them.
+
+        Copies: the entry keeps what it is handed, and a shared dictionary
+        would compare equal at the next change and never be written.
+        """
+        return {v: dict(a) for v, a in self._allowed.items() if v in self.vehicles}
 
     def _note_allowed(self, vin: str, category: str, allowed: bool) -> None:
         """Keep JLR's answer for the next start, when it has changed."""
         if self._allowed.get(vin, {}).get(category) is allowed:
             return
         self._allowed.setdefault(vin, {})[category] = allowed
-        # Copies: the entry keeps what it is handed, and a shared dictionary
-        # would compare equal at the next change and never be written.
-        kept = {v: dict(a) for v, a in self._allowed.items() if v in self.vehicles}
-        settings = {**self.entry.data[CONF_DATAHUB], DATAHUB_ALLOWED: kept}
+        settings = {
+            **self.entry.data[CONF_DATAHUB],
+            DATAHUB_ALLOWED: self._allowed_to_keep(),
+        }
         self.hass.config_entries.async_update_entry(
             self.entry, data={**self.entry.data, CONF_DATAHUB: settings}
         )
@@ -1903,13 +1916,16 @@ class DataHubLink:
         works is kept. Kept by what it is without "ev", so that a car whose EV
         endpoint answers later gets it at the next session.
 
-        A layout without position is given up when JLR's answers on position
-        change: one car refused had cost every car its position, and leaving
-        that car out may be all it takes.
+        Every layout is tried again when the cars to ask for position change.
+        One car refused had cost every car its position, and leaving that car
+        out may be all it takes. And the other way: a layout named for position
+        was kept while no car was asked for it, so once one was and the broker
+        refused, there was no layout without it to fall back on, and the whole
+        stream was left for hours.
         """
         layouts = self._all_topic_sets(account)
         position = set(self._position_cars())
-        if self._shape in _WITHOUT_POSITION and position != self._shape_position:
+        if position != self._shape_position:
             self._shape = None
         if self._shape is None:
             self._shape_position = position

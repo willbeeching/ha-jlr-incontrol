@@ -3299,6 +3299,28 @@ class TestTheAnswersAreRemembered:
         await link._async_read_status()
         assert list(linked.data["datahub"]["allowed"]) == [SOLD]
 
+    async def test_one_of_two_gone_is_forgotten_with_no_answer_changed(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        link = DataHubLink(hass, linked)
+        hub.datahub.tokens.vehicles = [KEPT, SOLD]
+        hub.datahub.ev_result = ev_answer("09:00")
+        hub.datahub.location_result = LOCATED
+        await link._async_read_status()
+        await link._async_probe_location()
+        assert set(linked.data["datahub"]["allowed"]) == {KEPT, SOLD}
+        link = DataHubLink(hass, linked)
+        hub.datahub.tokens.vehicles = [KEPT]
+        await link._async_access_token()
+        assert linked.data["datahub"]["allowed"] == {
+            KEPT: {"ev": True, "position": True}
+        }
+        # Back on the link, it is a car nothing is known of.
+        hub.datahub.tokens.vehicles = [KEPT, SOLD]
+        link._tokens = None
+        await link._async_access_token()
+        assert not link._topics_known()
+
 
 class TestPositionPerCar:
     """One car JLR will not locate must not cost the others their position."""
@@ -3341,6 +3363,29 @@ class TestPositionPerCar:
             *filters(KEPT, "status", "position"),
             *filters(SOLD, "status"),
         ]
+
+    async def test_position_allowed_later_and_refused_leaves_status(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
+    ) -> None:
+        # Location refused, so the stream is status alone. Then JLR locate the
+        # car, but the broker does not take its position topic.
+        link, _ = bare_link(hass, linked, 1)
+        await link._async_probe_location()
+        broker.sessions.append(([], "time limit"))
+        await link._async_stream_once()
+        assert broker.calls[-1]["topics"] == filters(KEPT, "status")
+        hub.datahub.location_result = LOCATED
+        link._location_due.clear()
+        await link._async_probe_location()
+        broker.sessions += [REFUSED, ([], "time limit"), ([], "time limit")]
+        await link._async_stream_once()
+        assert [c["topics"] for c in broker.calls[1:]] == [
+            filters(KEPT, "status", "position"),
+            filters(KEPT, "status"),
+        ]
+        # And it stays with what worked, without asking for position each time.
+        await link._async_stream_once()
+        assert [c["topics"] for c in broker.calls[3:]] == [filters(KEPT, "status")]
 
     async def test_the_same_topics_are_not_asked_twice(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker
