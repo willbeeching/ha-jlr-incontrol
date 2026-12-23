@@ -768,3 +768,52 @@ class TestAPlugInHybridOnTheEvEndpoint:
         assert state(hass, "sensor", "ev_charging_rate_percent") == STATE_UNKNOWN
         # A real zero stays a zero.
         assert state(hass, "sensor", "ev_charging_rate") == "0.0"
+
+
+def signal(name: str, minutes: int, value: float, unit: str) -> bytes:
+    """One streamed signal, in a message of its own."""
+    return json.dumps(
+        [
+            {
+                "dataType": "double",
+                "vssIdentifier": name,
+                "signalTimestamp": f"2026-11-07T09:{minutes:02}:00Z",
+                "signalValue": str(value),
+                "unit": unit,
+            }
+        ]
+    ).encode()
+
+
+@pytest.mark.usefixtures("car")
+@pytest.mark.parametrize("known", [311, 500])
+async def test_a_range_in_both_units_never_shows_the_wrong_one(
+    hass: HomeAssistant, entry: MockConfigEntry, known: int
+) -> None:
+    """After each message, in either order, with either unit learned first.
+
+    The first of a pair was on show as the other unit until the second came:
+    400 to 643.7 and back, or to 249 and back, for an automation to act on.
+    """
+    link = entry.runtime_data.datahub
+    assert link is not None
+
+    async def shown_after(minutes: int, value: float) -> float:
+        link._on_message(
+            f"account/acct-1/vehicles/{KEPT}/status",
+            signal("Vehicle.Powertrain.FuelSystem.Range", minutes, value, "km"),
+        )
+        await hass.async_block_till_done()
+        return float(state(hass, "sensor", "distance_to_empty_fuel") or "nan")
+
+    # The report REST read as 500 says which unit; then the first pair.
+    assert await shown_after(0, known) == 500
+    await shown_after(10, 400)
+    assert await shown_after(10, 249) == 400
+    assert await shown_after(20, 249) == 400
+    assert await shown_after(20, 400) == 400
+    assert await shown_after(30, 400) == 400
+    assert await shown_after(30, 249) == 400
+    # A new distance shows once both have come, and not before.
+    assert await shown_after(40, 236) == 400
+    assert await shown_after(40, 380) == 380

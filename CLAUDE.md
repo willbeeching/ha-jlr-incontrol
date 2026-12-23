@@ -325,7 +325,9 @@ the user-facing detail; what matters when changing the code:
   both labelled km and stamped the same millisecond (23 December 2026): that is
   km and miles, and the km is shown with no REST needed (`_both_units`). Taken
   for two reports, they kept its unit unknown for good. Two figures for one time
-  that are not one distance are still passed over.
+  that are not one distance are still passed over. The two may come in separate
+  messages, so once a car has sent a pair, one figure alone waits for the other
+  or for REST; 0 does not, being 0 in both.
   Diagnostics list the unit found for each under `range_units`.
   Diagnostics list each signal's unit under `stats.units`.
 - Every key, token, client id and account id stays in the config entry;

@@ -50,12 +50,15 @@ def _both_units(figures: list[float]) -> float | None:
 
     Taken for two reports, and passed over, they left a car's unit unknown for
     good. Two figures that are not one distance may still be two reports. Each
-    side rounds to a whole unit, so they are that close and no further.
+    side rounds to the nearest whole unit, so they are that close and no
+    further. No miles at all goes with anything: 0 and 2 are two answers.
     """
     if len(figures) != 2:
         return None
     miles, km = sorted(figures)
-    return km if abs(miles * KM_PER_MILE - km) <= 2 else None
+    if miles < 1 or abs(miles * KM_PER_MILE - km) > (KM_PER_MILE + 1) / 2 + 0.01:
+        return None
+    return km
 
 
 def _by_second(
@@ -88,8 +91,8 @@ class RangeLog:
 
     @property
     def in_both(self) -> bool:
-        """Whether the newest streamed came in km and in miles."""
-        return bool(self._sent) and _both_units(self._sent[max(self._sent)]) is not None
+        """Whether the stream sends this in km and again in miles."""
+        return any(_both_units(sent) is not None for sent in self._sent.values())
 
     @property
     def unsettled(self) -> bool:
@@ -187,8 +190,12 @@ class RangeLog:
         then one whose unit has been learned. Two that REST gave for one time
         are two answers, one after the other, and the last is what it says now.
         Any other two streamed for one time may be from two reports, and are
-        passed over.
+        passed over. So is one alone from a car that sends both units: the two
+        can come in separate messages, and the first was on show as the wrong
+        one until the second, for an automation to act on. None left is none
+        left in either.
         """
+        in_both = self.in_both
         for when in sorted({*self._read, *self._labelled, *self._sent}, reverse=True):
             if when in self._read:
                 return self._read[when][-1], when
@@ -196,7 +203,9 @@ class RangeLog:
                 return km, when
             if (km := _both_units(self._sent.get(when, []))) is not None:
                 return km, when
-            if len(self._sent.get(when, ())) == 1:
+            if self._sent.get(when) == [0]:
+                return 0, when
+            if len(self._sent.get(when, ())) == 1 and not in_both:
                 km = self._learned(self._sent[when][0])
                 if km is not None:
                     return km, when

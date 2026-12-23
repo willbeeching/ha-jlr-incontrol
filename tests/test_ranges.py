@@ -60,7 +60,9 @@ class TestSentInBothUnits:
         assert log.shown() == (700, at(0))
         assert log.waiting
 
-    @pytest.mark.parametrize("figures", [(500, 490), (500, 320), (500, 311, 305)])
+    @pytest.mark.parametrize(
+        "figures", [(500, 490), (500, 320), (500, 311, 305), (2, 0), (3, 1), (5, 2)]
+    )
     def test_figures_that_are_not_one_distance_are_passed_over(
         self, figures: tuple[float, ...]
     ) -> None:
@@ -68,6 +70,38 @@ class TestSentInBothUnits:
         assert log.shown() == (700, at(0))
         assert not log.in_both
         assert log.unsettled
+
+    def test_0_and_2_leave_what_a_read_gave(self) -> None:
+        log = log_of(("read", 0, 0), ("sent", 10, 0), ("sent", 10, 2))
+        assert log.shown() == (0, at(0))
+
+    @pytest.mark.parametrize(("known", "read"), [(311, 500), (500, 500)])
+    @pytest.mark.parametrize("pair", [(400, 249), (249, 400)])
+    def test_a_car_known_to_send_both_never_shows_the_first_as_the_other(
+        self, known: float, read: float, pair: tuple[float, float]
+    ) -> None:
+        # Miles and km learned from a read before the first pair came.
+        log = log_of(("read", 0, read), ("sent", 0, known))
+        log.streamed(at(10), 400)
+        log.streamed(at(10), 249)
+        assert log.shown() == (400, at(10))
+        for minutes in (20, 30):
+            log.streamed(at(minutes), pair[0])
+            assert log.shown() == (400, at(minutes - 10))
+            assert log.waiting
+            log.streamed(at(minutes), pair[1])
+            assert log.shown() == (400, at(minutes))
+            assert not log.waiting
+
+    def test_one_alone_gives_way_to_a_read(self) -> None:
+        log = log_of(("sent", 0, 500), ("sent", 0, 311), ("sent", 10, 305))
+        assert shown(log) == 500
+        log.read(at(10.01), 491)
+        assert shown(log) == 491
+
+    def test_none_left_waits_for_nothing(self) -> None:
+        log = log_of(("sent", 0, 2), ("sent", 0, 1), ("sent", 10, 0))
+        assert log.shown() == (0, at(10))
 
     def test_figures_of_two_times_are_not_one_report(self) -> None:
         log = log_of(("read", 0, 700), ("sent", 10, 500), ("sent", 10.01, 311))
@@ -145,7 +179,7 @@ class TestTheUnit:
     def test_two_figures_for_one_time_say_nothing(self) -> None:
         # The second took the first one's place, and which was second made 4 km
         # into 6.4: a stamp of whole seconds can be on two reports.
-        for one, two in ((4.0, 6.4), (100.0, 161.0), (60.0, 97.0)):
+        for one, two in ((4.0, 6.4), (100.0, 161.0), (60.0, 97.0), (4.0, 9.0)):
             events: list[Event] = [
                 ("sent", 0, 300),
                 ("read", 0, 300),
@@ -158,7 +192,13 @@ class TestTheUnit:
             for order in permutations(events):
                 log = log_of(*order)
                 assert log.in_miles is False, order
-                assert log.shown() == (50, at(90)), order
+                if log.in_both:
+                    # The first three are one distance in both units, so the
+                    # 50 after them waits to be told which it is.
+                    assert log.shown() in ((one, at(60)), (two, at(60))), order
+                    assert log.waiting, order
+                else:
+                    assert log.shown() == (50, at(90)), order
 
     def test_a_streamed_time_with_two_figures_is_passed_over(self) -> None:
         log = log_of(("sent", 0, 300), ("read", 0, 300), ("sent", 30, 280))
