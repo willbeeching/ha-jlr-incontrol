@@ -403,13 +403,59 @@ class TestTheLoop:
         # Every session counts as healthy, however short the fake one was.
         monkeypatch.setattr(datahub_link, "HEALTHY_SESSION", 0.0)
         link, pause = bare_link(hass, linked, 2)
-        broker.sessions += [([], "time limit"), ([], "time limit")]
+        broker.sessions += [([], "closed by broker")] * 2
         await run(link)
         assert all(
             datahub_link.RECONNECT_FLOOR <= w <= datahub_link.RECONNECT_FLOOR * 1.2
             for w in pause.waits
         )
         assert link.stats["sessions"] == 2
+
+    async def test_a_session_that_ran_its_length_reconnects_at_once(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        link, pause = bare_link(hass, linked, 1)
+        # The first session runs its full length; the next is cut short.
+        lengths = iter([datahub_link.SESSION_SECONDS, 0.0])
+        once = link._async_stream_once
+
+        async def timed() -> float:
+            await once()
+            return next(lengths)
+
+        monkeypatch.setattr(link, "_async_stream_once", timed)
+        broker.sessions += [([], "time limit"), ([], "closed by broker")]
+        await run(link)
+        assert link.stats["sessions"] == 2
+        # The only wait is the one after the second session, and it backs off.
+        assert len(pause.waits) == 1
+        assert pause.waits[0] >= datahub_link.RECONNECT_FLOOR * 2
+
+    async def test_a_failed_planned_reconnect_backs_off(
+        self,
+        hass: HomeAssistant,
+        linked: MockConfigEntry,
+        hub: Doubles,
+        broker: Broker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        link, pause = bare_link(hass, linked, 2)
+        results = iter([datahub_link.SESSION_SECONDS, MqttError("a"), MqttError("b")])
+
+        async def once() -> float:
+            result = next(results)
+            if isinstance(result, MqttError):
+                raise result
+            return result
+
+        monkeypatch.setattr(link, "_async_stream_once", once)
+        await run(link)
+        assert datahub_link.RECONNECT_FLOOR * 2 <= pause.waits[0] < pause.waits[1]
 
     async def test_a_session_that_dies_at_once_backs_off(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles, broker: Broker

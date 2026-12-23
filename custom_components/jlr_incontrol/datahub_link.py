@@ -111,9 +111,9 @@ ALPN_PORT = 443
 # The broker closes a session at one hour. Leaving at 55 minutes reconnects on
 # our schedule rather than mid-message on theirs.
 SESSION_SECONDS = 55 * 60
-# Minimum gap between connection attempts, however they ended. The docs warn
-# that rapid reconnects are rate-limited; this keeps a broker that closes us
-# instantly from becoming a tight loop.
+# Minimum gap between connection attempts, except after a session that ran its
+# full length. The docs warn that rapid reconnects are rate-limited; this keeps
+# a broker that closes us instantly from becoming a tight loop.
 RECONNECT_FLOOR = 30.0
 RECONNECT_CEILING = 15 * 60.0
 # A session shorter than this counts as a failure for backoff purposes.
@@ -1027,6 +1027,15 @@ class DataHubLink:
                         self.stream_enabled = None
                     continue
                 lasted = await self._async_stream_once()
+                if lasted >= SESSION_SECONDS:
+                    # We left on schedule, so go straight back: waiting out the
+                    # floor cost half a minute of stream every hour. It cannot
+                    # become a tight loop, as it takes a full session to get
+                    # here. Not opened before the old one closes, because the
+                    # broker accepts one client id and MQTT drops the older of
+                    # two connections that share it.
+                    delay = RECONNECT_FLOOR
+                    continue
                 delay = (
                     RECONNECT_FLOOR
                     if lasted >= HEALTHY_SESSION
