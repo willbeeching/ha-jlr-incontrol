@@ -1418,6 +1418,24 @@ class TestStreamedRanges:
         (car,) = link.diagnostics()["vehicles"].values()
         assert car["range_units"] == {self.TOTAL: "both", self.ELECTRIC: "both"}
 
+    async def test_diagnostics_show_how_far_apart_the_reports_are(
+        self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
+    ) -> None:
+        # A second apart teaches nothing, and the file has to show it.
+        link, _ = await self._link(hass, linked, hub)
+        self._stream(link, "10:00:00", 379)
+        self._answers(hub, "10:00:01", 610, 80)
+        await link._async_read_status()
+        (car,) = link.diagnostics()["vehicles"].values()
+        assert car["range_units"] == {self.TOTAL: "unknown"}
+        assert car["range_reports"][self.TOTAL] == {
+            "streamed": [("2026-11-07T10:00:00+00:00", 379.0)],
+            "read": [
+                ("2026-11-07T09:00:00+00:00", 610.0),
+                ("2026-11-07T10:00:01+00:00", 610.0),
+            ],
+        }
+
     async def test_ranges_rest_sends_as_text_are_read(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:
