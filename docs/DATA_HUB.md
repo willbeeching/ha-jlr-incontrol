@@ -1,7 +1,8 @@
 # JLR Data Hub
 
 JLR publish an official API for owners, the **JLR Data Hub**, under the EU Data Act. It is
-documented at [developer.jlr.com](https://developer.jlr.com/docs/getting-started). Despite the EU
+documented at [developer.jlr.com](https://developer.jlr.com/docs/getting-started), with the
+endpoints in the [API reference](https://developer.jlr.com/api). Despite the EU
 origin it is not limited to the UK and EU: an owner in Canada has it working with location, the
 car declared as outside the UK and the EU, and an owner in Australia has it working too. If
 data.jlr.com lists your cars, it should work wherever you are.
@@ -98,14 +99,16 @@ data.jlr.com.
   until the stream proves itself and hourly after. A car JLR refuse (not declared at data.jlr.com)
   is asked once an hour instead, so a declaration made later is picked up within the hour without
   asking every 15 minutes in the meantime. The answer per car is in diagnostics under `location`.
-  The stream also subscribes to each car's `position` topic alongside `status`; if the broker will
-  not allow it, the link leaves it out.
+  The stream also subscribes to the `position` topic of each car alongside `status`, except a car
+  whose location JLR refuse; one declared later gets it at the next stream session. If the broker
+  will not allow it all the same, the link leaves it out for every car.
 - **Battery and charging**: from their own endpoint (`/ev`), read with each status read for a car
   that has a charge port. The status snapshot carries none of it, so without this a plug-in car had
   no battery readings until the stream delivered. A car without a charge port is refused there,
   and is asked again once a day rather than every read. The answer per car is in diagnostics under
   `ev`. From 3.0.2 the stream also subscribes to the `ev` topic of each car that answers here. The
-  stream waits for the first status read so that it knows which cars those are, and a car that
+  stream waits for the first status and location reads so that it knows which topics to ask for.
+  The answers are kept, so later starts connect without waiting, unless a car is new. A car that
   starts answering later is added at the next stream session. If the broker refuses a
   subscription with `ev` in it, `ev` is left out for 24 hours. If it refuses the one filter but
   keeps the connection, `ev` is just not listed as subscribed. Neither messages on `ev` nor reads of

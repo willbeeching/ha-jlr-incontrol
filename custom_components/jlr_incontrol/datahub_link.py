@@ -47,6 +47,7 @@ from homeassistant.util.ssl import client_context
 from .const import (
     CONF_DATAHUB,
     DATAHUB_ACCOUNT_ID,
+    DATAHUB_ALLOWED,
     DATAHUB_CERTIFICATE,
     DATAHUB_CLIENT_ID,
     DATAHUB_PRIVATE_KEY,
@@ -176,6 +177,8 @@ _WITHOUT_EV = {
     "each car, status and EV": "each car, status",
 }
 _WITH_EV = {base: with_ev for with_ev, base in _WITHOUT_EV.items()}
+# The layouts that gave up on position for every car.
+_WITHOUT_POSITION = ("each car, status and EV", "each car, status")
 # A displayed charge and a true charge sent this close together belong to
 # each other; see vss.current_values.
 _CHARGE_TOGETHER = 60.0
@@ -757,6 +760,17 @@ class DataHubLink:
         self._accepted: _Login | None = None
         # The topic layout that the broker let us subscribe with.
         self._shape: str | None = None
+        # The cars position was asked for when that layout was chosen.
+        self._shape_position: set[str] = set()
+        # What JLR last answered per car for "ev" and "position", kept in the
+        # entry so that a restart need not wait to be told again. Not loaded
+        # into self.ev, which holds a car's first status back until its EV
+        # endpoint has answered in this run: an old answer there would let a
+        # status without battery data through.
+        self._allowed: dict[str, dict[str, bool]] = {
+            vin: dict(answers)
+            for vin, answers in (settings.get(DATAHUB_ALLOWED) or {}).items()
+        }
         # The topics of the current or last subscription, for diagnostics.
         self._topics: list[str] = []
         # Until when each car's "ev" topic is left out, after the broker
@@ -766,9 +780,9 @@ class DataHubLink:
         # What the stream token says it may carry. Nobody has documented the
         # claim, so it is only reported, never acted on.
         self._stream_categories: list[str] = []
-        # Set once the first status read has finished, however it went. It is
-        # what says which cars have an EV endpoint, and so which topics to ask
-        # for.
+        # Set once the first status and location reads have finished, however
+        # they went. They say which cars have an EV endpoint and may be
+        # located, and so which topics to ask for.
         self._first_read = asyncio.Event()
         self._alpn_context: ssl.SSLContext | None = None
         # The newest time the car itself reported, per VIN, from either source.
@@ -882,9 +896,22 @@ class DataHubLink:
         )
 
     async def _async_stream_after_first_read(self) -> None:
-        """The stream, once it is known which cars to ask for battery data."""
-        await self._first_read.wait()
+        """The stream, once it is known which topics to ask for."""
+        if not self._topics_known():
+            await self._first_read.wait()
         await self._async_run()
+
+    def _topics_known(self) -> bool:
+        """Whether the last run's answers cover every car on the link.
+
+        Only with an access token from this run, because that is what brings
+        the current list of cars. One taken off the client since would be in
+        every layout, and a broker that refused them all is left for hours.
+        """
+        return self._token_in_hand() is not None and all(
+            {"ev", "position"} <= self._allowed.get(vin, {}).keys()
+            for vin in self.vehicles
+        )
 
     async def async_stop(self) -> None:
         """Stop both loops and any journey read waiting, and close the stream."""
@@ -972,10 +999,10 @@ class DataHubLink:
             try:
                 try:
                     await self._async_read_status()
+                    await self._async_probe_location()
                 finally:
                     # Failed or not: the stream must not wait on a good read.
                     self._first_read.set()
-                await self._async_probe_location()
                 await self._async_read_journeys()
             except DataHubAuthError as err:
                 self._signed_out(err)
@@ -1182,6 +1209,19 @@ class DataHubLink:
                 self.entry, data={**self.entry.data, CONF_DATAHUB: updated}
             )
 
+    def _note_allowed(self, vin: str, category: str, allowed: bool) -> None:
+        """Keep JLR's answer for the next start, when it has changed."""
+        if self._allowed.get(vin, {}).get(category) is allowed:
+            return
+        self._allowed.setdefault(vin, {})[category] = allowed
+        # Copies: the entry keeps what it is handed, and a shared dictionary
+        # would compare equal at the next change and never be written.
+        kept = {v: dict(a) for v, a in self._allowed.items() if v in self.vehicles}
+        settings = {**self.entry.data[CONF_DATAHUB], DATAHUB_ALLOWED: kept}
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**self.entry.data, CONF_DATAHUB: settings}
+        )
+
     async def async_read_now(self, vin: str | None = None) -> bool:
         """One status and location read on demand, for the Refresh button.
 
@@ -1247,6 +1287,7 @@ class DataHubLink:
                     answer,
                 )
             self.location[vin] = answer
+            self._note_allowed(vin, "position", answer.startswith("permitted"))
             self._location_due[vin] = (
                 0.0 if answer.startswith("permitted") else now + LOCATION_INTERVAL
             )
@@ -1725,6 +1766,7 @@ class DataHubLink:
         if answer != self.ev.get(vin):
             _LOGGER.debug("Data Hub EV data for %s: %s", vehicle_label(vin), answer)
         self.ev[vin] = answer
+        self._note_allowed(vin, "ev", answer == "permitted")
         return True
 
     def _note_report(self, vin: str, when: datetime) -> bool:
@@ -1875,10 +1917,24 @@ class DataHubLink:
         so each layout is its own connection, tried once, and the one that
         works is kept. Kept by what it is without "ev", so that a car whose EV
         endpoint answers later gets it at the next session.
+
+        A layout without position is given up when JLR's answers on position
+        change: one car refused had cost every car its position, and leaving
+        that car out may be all it takes.
         """
         layouts = self._all_topic_sets(account)
+        position = set(self._position_cars())
+        if self._shape in _WITHOUT_POSITION and position != self._shape_position:
+            self._shape = None
         if self._shape is None:
-            return layouts
+            self._shape_position = position
+            # With position left out for every car, the layouts with and
+            # without it are the same, and a refusal would be asked for twice.
+            distinct: list[tuple[str, list[str]]] = []
+            for layout in layouts:
+                if layout[1] not in [topics for _, topics in distinct]:
+                    distinct.append(layout)
+            return distinct
         base = _WITHOUT_EV.get(self._shape, self._shape)
         return [s for s in layouts if s[0] in (base, _WITH_EV.get(base))]
 
@@ -1888,7 +1944,20 @@ class DataHubLink:
         return [
             v
             for v in self.vehicles
-            if self.ev.get(v) == "permitted" and self._ev_topic_due.get(v, 0.0) <= now
+            if self._allowed.get(v, {}).get("ev")
+            and self._ev_topic_due.get(v, 0.0) <= now
+        ]
+
+    def _position_cars(self) -> list[str]:
+        """The cars to ask the stream for position: all but those refused it.
+
+        A car JLR have not answered for yet is asked for, as every car was
+        when the answer was not looked at.
+        """
+        return [
+            v
+            for v in self.vehicles
+            if self._allowed.get(v, {}).get("position") is not False
         ]
 
     def _all_topic_sets(self, account: str) -> list[tuple[str, list[str]]]:
@@ -1896,23 +1965,25 @@ class DataHubLink:
         if not vins:
             return [("whole account", [f"account/{account}/#"])]
         ev = self._ev_cars()
+        position = self._position_cars()
 
         def each(*categories: str, with_ev: bool = False) -> list[str]:
             return [
                 f"account/{account}/vehicles/{v}/{category}"
                 for v in vins
-                for category in (
-                    (*categories, "ev") if with_ev and v in ev else categories
-                )
+                for category in (*categories, *(("ev",) if with_ev else ()))
+                if (category != "position" or v in position)
+                and (category != "ev" or v in ev)
             ]
 
         # The ones that name exact categories go first: wildcards were measured
         # to cost a dropped connection, and every restart would pay for them
         # again. AWS IoT drops the connection over any filter it does not
-        # allow, and a car not declared for location may be one, so each layout
-        # with position is followed by ones without. "ev" is asked only for a
-        # car whose EV endpoint answers, and status and position without it
-        # comes before status with it: a refused "ev" must not cost position.
+        # allow, and a car not declared for location may be one, so position is
+        # not asked for a car JLR refuse it for, and each layout with position
+        # is followed by ones without. "ev" is asked only for a car whose EV
+        # endpoint answers, and status and position without it comes before
+        # status with it: a refused "ev" must not cost position.
         exact: list[tuple[str, list[str]]] = []
         for categories, label in (
             (("status", "position"), "each car, status and position"),
