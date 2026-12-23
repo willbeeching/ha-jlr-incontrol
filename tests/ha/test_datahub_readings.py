@@ -768,3 +768,95 @@ class TestAPlugInHybridOnTheEvEndpoint:
         assert state(hass, "sensor", "ev_charging_rate_percent") == STATE_UNKNOWN
         # A real zero stays a zero.
         assert state(hass, "sensor", "ev_charging_rate") == "0.0"
+
+
+@pytest.mark.usefixtures("car")
+@pytest.mark.parametrize("snapshot", [ELECTRIC])
+class TestTheChargingRateInBothUnits:
+    """The sensor after each message, each figure in a message of its own.
+
+    A plug-in sends the rate in km and in miles, both labelled km/hr and
+    stamped the same. With the miles first it showed 12, 20, 12, 20 (#75).
+    REST has read 40.
+    """
+
+    @staticmethod
+    def rate(hass: HomeAssistant) -> float:
+        return float(state(hass, "sensor", "ev_charging_rate") or "nan")
+
+    async def after(
+        self, hass: HomeAssistant, entry: MockConfigEntry, *sent: tuple[int, float]
+    ) -> list[float]:
+        link = entry.runtime_data.datahub
+        assert link is not None
+        shown = []
+        for minutes, value in sent:
+            message = {
+                "vssIdentifier": datahub_link._CHARGE_RATE,
+                "dataType": "double",
+                "signalTimestamp": f"2026-11-07T09:{minutes:02}:00Z",
+                "signalValue": str(value),
+                "unit": "km/hr",
+            }
+            link._on_message(
+                f"account/acct-1/vehicles/{KEPT}/ev", json.dumps([message]).encode()
+            )
+            await hass.async_block_till_done()
+            shown.append(self.rate(hass))
+        return shown
+
+    async def test_miles_first_never_shows_them(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        sent = ((1, 25), (1, 40), (2, 25), (2, 40))
+        assert await self.after(hass, entry, *sent) == [40] * 4
+
+    async def test_neither_does_changing_the_order(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        sent = ((1, 40), (1, 25), (2, 25), (2, 40), (3, 40), (3, 25))
+        assert await self.after(hass, entry, *sent) == [40] * 6
+
+    async def test_a_new_rate_shows_once_both_have_come(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        sent = ((1, 40), (1, 25), (2, 19), (2, 30), (3, 50), (3, 31))
+        assert await self.after(hass, entry, *sent) == [40, 40, 40, 30, 30, 50]
+
+    async def test_a_stop_is_shown_at_once(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        sent = ((1, 40), (1, 25), (2, 0), (3, 2), (3, 0))
+        assert await self.after(hass, entry, *sent) == [40, 40, 0, 0, 0]
+
+    async def test_a_correction_to_zero_is_taken(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        assert await self.after(hass, entry, (1, 2), (1, 0)) == [2, 0]
+
+    async def test_a_car_that_sends_one_unit_can_slow_down_that_much(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        # The first may be half of a pair; once another report has come it is
+        # not.
+        sent = ((1, 38), (2, 24), (3, 24), (4, 15), (5, 14))
+        assert await self.after(hass, entry, *sent) == [38, 38, 24, 24, 14]
+
+    async def test_a_read_says_which_it_is(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        assert await self.after(hass, entry, (1, 25)) == [40]
+        link = entry.runtime_data.datahub
+        assert link is not None
+        charging = {"Charging": {"ChargeRate": 25}}
+        link._merge(
+            KEPT,
+            {
+                "timestamp": "2026-11-07T09:02:00Z",
+                "Vehicle": {"Powertrain": {"TractionBattery": charging}},
+            },
+            battery=True,
+        )
+        # The half still to come is older than that.
+        assert await self.after(hass, entry, (1, 40)) == [25]
+        assert await self.after(hass, entry, (3, 26)) == [26]

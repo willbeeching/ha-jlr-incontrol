@@ -1614,6 +1614,8 @@ class TestStreamedRanges:
             ((12, 20), "20"),
             (("20", "12", "20", "12"), "20"),
             # Not one rate in two units: the last given, as for any signal.
+            ((2, 0), "0"),
+            ((3, 1), "1"),
             ((20, 5), "5"),
             ((20, 19), "19"),
             ((20, 20), "20"),
@@ -1638,9 +1640,6 @@ class TestStreamedRanges:
                 EV_TOPIC, in_unit(name, "2026-11-07T10:00:00Z", figure, "km/hr")
             )
         assert seen[-1]["EV_CHARGING_RATE_KM_PER_HOUR"] == shown
-        # A later report is a new rate, whatever it is of the last one.
-        link._on_message(EV_TOPIC, in_unit(name, "2026-11-07T10:05:00Z", 12, "km/hr"))
-        assert seen[-1]["EV_CHARGING_RATE_KM_PER_HOUR"] == "12"
 
     async def test_a_range_in_a_unit_not_known_here_is_left_for_rest(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles

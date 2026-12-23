@@ -608,18 +608,18 @@ def _labelled_km(unit: Any) -> bool:
     return _UNIT_METRES.get(str(unit or "").strip().lower()) == 1000.0
 
 
-def _rate_in_miles(value: Any, held: Any) -> bool:
-    """Whether a charging rate is the held one again, in miles.
+def _rate_in_miles(value: float, km: float) -> bool:
+    """Whether a charging rate is the other one again, in miles.
 
     A Range Rover Sport PHEV streams it twice in one report, in km and then in
     miles, both labelled km/hr and stamped the same millisecond. The last was
     kept, so the sensor fell to its figure in miles until the next read (#75).
-    Each is rounded to a whole unit, so they are that close and no further.
+    Each is rounded to the nearest whole unit, so they are that close and no
+    further. 0 is not 2 in miles: it is what a rate of 2 was corrected to.
     """
-    miles, km = _finite(value), _finite(held)
-    if miles is None or km is None or miles >= km:
+    if not 1 <= value < km:
         return False
-    return abs(miles * _KM_PER_MILE - km) <= 2
+    return abs(value * _KM_PER_MILE - km) <= (_KM_PER_MILE + 1) / 2 + 0.01
 
 
 def _in_rest_units(name: str, value: Any, unit: Any) -> Any:
@@ -846,6 +846,10 @@ class DataHubLink:
         # Each car's distances, as streamed and as read, and which unit the
         # stream turns out to send them in.
         self._ranges: dict[str, dict[str, RangeLog]] = {}
+        # The cars that have sent a charging rate in km and in miles, and by
+        # car the one waiting to be told which it is, with its time.
+        self._rates_in_both: set[str] = set()
+        self._rate_waiting: dict[str, tuple[datetime, Any]] = {}
         self._status_refused: set[str] = set()
         self._ev_due: dict[str, float] = {}
         # Consecutive transient failures per car, so a permanent one is said
@@ -1652,6 +1656,8 @@ class DataHubLink:
             ):
                 self._battery_streamed.get(vin, set()).discard(name)
             signals[name] = {"value": value, "time": snapshot}
+            if name == _CHARGE_RATE:
+                self._rate_waiting.pop(vin, None)
         self._note_charge_beside(vin)
         if snapshot:
             self._note_report(vin, snapshot)
@@ -2121,13 +2127,10 @@ class DataHubLink:
                     "Data Hub %s %s not taken, in %s", vehicle_label(vin), name, unit
                 )
                 continue
-            if (
-                name == _CHARGE_RATE
-                and when
-                and when == held
-                and _rate_in_miles(value, before.get("value"))
-            ):
-                continue
+            if name == _CHARGE_RATE and when:
+                value = self._streamed_rate(vin, value, when)
+                if value is None:
+                    continue
             # A redelivery is the same reading, and keeps the true charge that
             # went with it: taken afresh it was paired with a newer REST one,
             # and put the old displayed charge back on show.
@@ -2176,6 +2179,38 @@ class DataHubLink:
             self._emit(vin)
             if moved:
                 self._emit_position(vin)
+
+    def _streamed_rate(self, vin: str, value: Any, when: datetime) -> Any:
+        """The charging rate to hold for a streamed one, None to wait.
+
+        Its two units can come in separate messages, miles first, and the miles
+        were on show until the km came. So one that may be the miles waits for
+        the other or for a read: any from a car known to send both, and one
+        that is the held rate in miles. The latter for one report only, as a
+        car that sends one unit can slow down by that much.
+        """
+        rate = _finite(value)
+        waiting = self._rate_waiting.pop(vin, None)
+        if not rate:
+            # None at all is none in either unit.
+            return value
+        held = self.signals.get(vin, {}).get(_CHARGE_RATE, {})
+        shown = _finite(held.get("value"))
+        other = held.get("value") if held.get("time") == when else None
+        if waiting and waiting[0] == when:
+            other = waiting[1]
+        if (first := _finite(other)) is not None:
+            for miles, km, sent in ((rate, first, other), (first, rate, value)):
+                if _rate_in_miles(miles, km):
+                    self._rates_in_both.add(vin)
+                    return sent
+            return value
+        if vin in self._rates_in_both or (
+            waiting is None and shown is not None and _rate_in_miles(rate, shown)
+        ):
+            self._rate_waiting[vin] = (when, value)
+            return None
+        return value
 
     def _range(self, vin: str, name: str) -> RangeLog:
         return self._ranges.setdefault(vin, {}).setdefault(name, RangeLog())
