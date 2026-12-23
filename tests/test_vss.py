@@ -127,13 +127,24 @@ class TestDerived:
             status = to_status({"Vehicle.TraveledDistance": value}, None)
             assert "ODOMETER_MILES" not in status
 
-    def test_the_boot_lock_gets_its_word(self) -> None:
-        locked = to_status({"Vehicle.Body.Trunk.Rear.IsLocked": "TRUE"}, None)
-        open_ = to_status({"Vehicle.Body.Trunk.Rear.IsLocked": "FALSE"}, None)
-        odd = to_status({"Vehicle.Body.Trunk.Rear.IsLocked": "UNKNOWN"}, None)
-        assert locked["DOOR_BOOT_LOCK_STATUS"] == "LOCKED"
-        assert open_["DOOR_BOOT_LOCK_STATUS"] == "UNLOCKED"
-        assert "DOOR_BOOT_LOCK_STATUS" not in odd
+    @pytest.mark.parametrize(
+        ("sent", "word"),
+        [
+            # REST's words, then the stream's.
+            ("TRUE", "LOCKED"),
+            ("FALSE", "UNLOCKED"),
+            ("LOCKED", "LOCKED"),
+            ("UNLOCKED", "UNLOCKED"),
+            ("true", "LOCKED"),
+            (False, "UNLOCKED"),
+            ("UNKNOWN", None),
+            ("DOUBLE_LOCKED", None),
+            (None, None),
+        ],
+    )
+    def test_the_boot_lock_gets_its_word(self, sent: object, word: str | None) -> None:
+        status = to_status({"Vehicle.Body.Trunk.Rear.IsLocked": sent}, None)
+        assert status.get("DOOR_BOOT_LOCK_STATUS") == word
 
     def test_electric_range_in_both_units(self) -> None:
         status = to_status({"Vehicle.Powertrain.TractionBattery.Range": 400}, None)
