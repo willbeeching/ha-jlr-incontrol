@@ -111,9 +111,9 @@ ALPN_PORT = 443
 # The broker closes a session at one hour. Leaving at 55 minutes reconnects on
 # our schedule rather than mid-message on theirs.
 SESSION_SECONDS = 55 * 60
-# Minimum gap between connection attempts, however they ended. The docs warn
-# that rapid reconnects are rate-limited; this keeps a broker that closes us
-# instantly from becoming a tight loop.
+# Minimum gap between connection attempts, except after a session that ran its
+# full length. The docs warn that rapid reconnects are rate-limited; this keeps
+# a broker that closes us instantly from becoming a tight loop.
 RECONNECT_FLOOR = 30.0
 RECONNECT_CEILING = 15 * 60.0
 # A session shorter than this counts as a failure for backoff purposes.
@@ -1027,6 +1027,15 @@ class DataHubLink:
                         self.stream_enabled = None
                     continue
                 lasted = await self._async_stream_once()
+                if lasted >= SESSION_SECONDS:
+                    # We left on schedule, so go straight back: waiting out the
+                    # floor cost half a minute of stream every hour. It cannot
+                    # become a tight loop, as it takes a full session to get
+                    # here. Not opened before the old one closes, because the
+                    # broker accepts one client id and MQTT drops the older of
+                    # two connections that share it.
+                    delay = RECONNECT_FLOOR
+                    continue
                 delay = (
                     RECONNECT_FLOOR
                     if lasted >= HEALTHY_SESSION
@@ -1057,6 +1066,9 @@ class DataHubLink:
             except Exception:  # noqa: BLE001 - a background loop must not die
                 delay = min(delay * 2, RECONNECT_CEILING)
                 _LOGGER.exception("unexpected failure in the Data Hub stream")
+            # Whatever brought us here, there is no session: a renewal that
+            # failed before reaching the broker still reads connected.
+            self._set_connected(False)
             # Jitter, so a fleet of installations that all lost the broker at
             # the same moment do not all come back at the same moment.
             await self._pause(delay * random.uniform(1.0, 1.2))
@@ -1769,6 +1781,7 @@ class DataHubLink:
                 login_refused = False
                 for shape, topics in self._topic_sets(account):
                     started = time.monotonic()
+                    renewing = False
                     try:
                         reason = await run_session(
                             host=host,
@@ -1789,6 +1802,7 @@ class DataHubLink:
                             on_refused=self._on_refused,
                             max_seconds=SESSION_SECONDS,
                         )
+                        renewing = time.monotonic() - started >= SESSION_SECONDS
                     except MqttDropped as err:
                         last_error = err
                         self.stats["last_rejection"] = f"{login.label}, {shape}: {err}"
@@ -1826,7 +1840,12 @@ class DataHubLink:
                         verdict = "unreachable"
                         break
                     finally:
-                        self._set_connected(False)
+                        # Left on schedule, the next session follows at once:
+                        # the stream sensor read disconnected every hour for
+                        # what is not an outage. _async_run says so if the
+                        # renewal then fails.
+                        if not renewing:
+                            self._set_connected(False)
                     lasted = time.monotonic() - started
                     self.stats["last_session_seconds"] = round(lasted)
                     self.stats["last_session_end"] = reason

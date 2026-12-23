@@ -154,8 +154,8 @@ data.jlr.com.
 - **Stream**: one MQTT connection for the account, held open, which brings status as the car
   reports it, typically within about 16 seconds, and the car's position when a journey ends.
   JLR send no position while the car is being driven, matching their own app, which hides it. JLR end each session at an hour;
-  the integration reconnects at 55 minutes on its own schedule. Between attempts it waits at
-  least 30 seconds, and backs off to 15 minutes when connections keep failing. If the broker
+  the integration closes it at 55 minutes on its own schedule and reconnects at once. After a
+  session that ended any other way it waits at least 30 seconds, and backs off to 15 minutes when connections keep failing. If the broker
   turns every way of logging in down, it waits six hours before asking again.
 
 ## What JLR's docs get wrong

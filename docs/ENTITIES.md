@@ -256,7 +256,8 @@ kept its entity ids and history: the Data Hub's signal names are mapped onto tho
 The two Data Hub entities are diagnostics about the link itself. **Last report
 (Data Hub)** is the time the car sent its latest reading, as JLR stamp it: the newest of the
 hourly status snapshot and every signal the stream delivers. **Data Hub stream** is on while the
-stream is connected; it is one connection for the account, so every linked car shows the same.
+stream is connected; it is one connection for the account, so every linked car shows the same. It
+stays on through the hourly renewal of the session, and goes off if that renewal fails.
 
 ## Other platforms
 
