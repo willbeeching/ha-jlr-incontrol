@@ -91,8 +91,8 @@ from .vss import (
     _text,
     current_values,
     outranked_readings,
-    says_less,
     signals_to_position,
+    status_weight,
     to_attributes,
     to_position,
     to_status,
@@ -483,6 +483,12 @@ def _as_signal(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# How long an unplugging waits for another status of the same report. An I-Pace
+# sends two, one of them not connected all through a charge (#92), and nothing in
+# the first says that there is another: shown until the second came, it could have
+# set off an automation. Every car's waits, as the first time is as bad as any.
+OTHER_STATUS_SECONDS = 10.0
+_CHARGING_STATUS = f"{_BATTERY}Charging.Status"
 _CHARGE_RATE = "Vehicle.Powertrain.TractionBattery.Charging.ChargeRate"
 
 # Distances, in the unit REST sends each one in, which is the unit the status
@@ -755,6 +761,16 @@ def _shape(decoded: Any) -> str:
     return type(decoded).__name__
 
 
+@dataclass
+class _StatusWait:
+    """A charging status held off show, and what ends its wait."""
+
+    when: datetime
+    value: Any
+    unit: Any
+    cancel: CALLBACK_TYPE = lambda: None
+
+
 class DataHubLink:
     """Sign-in upkeep, REST status and the stream, for one config entry."""
 
@@ -888,6 +904,8 @@ class DataHubLink:
         # Each car's distances, as streamed and as read, and which unit the
         # stream turns out to send them in.
         self._ranges: dict[str, dict[str, RangeLog]] = {}
+        # Per car, a charging status waiting for a better one of its report.
+        self._status_waits: dict[str, _StatusWait] = {}
         # What ends each wait for a range in its other unit.
         self._range_waits: dict[tuple[str, str, datetime], CALLBACK_TYPE] = {}
         self._status_refused: set[str] = set()
@@ -978,6 +996,9 @@ class DataHubLink:
         for cancel in self._range_waits.values():
             cancel()
         self._range_waits.clear()
+        for wait in self._status_waits.values():
+            wait.cancel()
+        self._status_waits.clear()
         self._set_connected(False)
 
     @property
@@ -2248,6 +2269,11 @@ class DataHubLink:
                 else:
                     self.stats["unconverted"] += 1
                 continue
+            if name == _CHARGING_STATUS and when:
+                waiting = self._status_waits.get(vin)
+                if waiting and when > waiting.when:
+                    # A newer report: no more are coming for the last.
+                    self._end_status_wait(vin)
             held = self.signals.get(vin, {}).get(name, {}).get("time")
             if held and (when is None or when < held):
                 # Delivered late: JLR send out of order. An "unlocked" from
@@ -2304,16 +2330,19 @@ class DataHubLink:
                     "Data Hub %s %s not taken, in %s", vehicle_label(vin), name, unit
                 )
                 continue
-            if when and when == held and says_less(name, value, before["value"]):
-                # Both, as nothing else shows what the car sent.
-                _LOGGER.debug(
-                    "Data Hub %s %s: %s kept over %s of the same time",
-                    vehicle_label(vin),
-                    name,
-                    before["value"],
-                    value,
-                )
-                continue
+            if name == _CHARGING_STATUS and when:
+                if when == held and status_weight(value) < status_weight(
+                    before["value"]
+                ):
+                    self._log_statuses(vin, before["value"], value)
+                    continue
+                if self._status_waits_for_another(vin, when, value, unit):
+                    # Not shown yet, but the car did report.
+                    if self._note_report(vin, when):
+                        changed = True
+                    if not battery and self._note_status_report(vin, when):
+                        fresh = True
+                    continue
             # A redelivery is the same reading, and keeps the true charge that
             # went with it: taken afresh it was paired with a newer REST one,
             # and put the old displayed charge back on show.
@@ -2362,6 +2391,78 @@ class DataHubLink:
             self._emit(vin)
             if moved:
                 self._emit_position(vin)
+
+    def _status_waits_for_another(
+        self, vin: str, when: datetime, value: Any, unit: Any
+    ) -> bool:
+        """Whether a charging status is held off show, for one that says more.
+
+        One that says a car is off its cable, or nothing, where something else is
+        on show. One of the same time that says more takes its place, and a state
+        ends the wait. The same again is JLR sending it twice, and does not.
+        """
+        weight = status_weight(value)
+        waiting = self._status_waits.get(vin)
+        if waiting and waiting.when == when:
+            self._log_statuses(vin, waiting.value, value)
+            if weight == 2:
+                waiting.cancel()
+                del self._status_waits[vin]
+                return False
+            if weight > status_weight(waiting.value):
+                waiting.value = value
+            return True
+        if waiting and when < waiting.when and weight < 2:
+            # Late, and of a report before the one that waits.
+            return True
+        shown = self.signals.get(vin, {}).get(_CHARGING_STATUS)
+        if (
+            weight == 2
+            or shown is None
+            or status_weight(shown["value"]) == weight
+            or shown.get("time") == when
+        ):
+            return False
+        wait = self._status_waits[vin] = _StatusWait(when, value, unit)
+        wait.cancel = async_call_later(
+            self.hass, OTHER_STATUS_SECONDS, partial(self._status_came_alone, vin)
+        )
+        return True
+
+    @callback
+    def _status_came_alone(self, vin: str, _: Any) -> None:
+        """Nothing better followed, so the car is off its cable."""
+        if self._end_status_wait(vin):
+            self._emit(vin)
+
+    def _end_status_wait(self, vin: str) -> bool:
+        """Take the status that waited, unless a read has overtaken it."""
+        wait = self._status_waits.pop(vin, None)
+        if wait is None:
+            return False
+        wait.cancel()
+        signals = self.signals.setdefault(vin, {})
+        seen = signals.get(_CHARGING_STATUS, {}).get("time")
+        if seen and seen >= wait.when:
+            return False
+        signals[_CHARGING_STATUS] = {
+            "value": wait.value,
+            "time": wait.when,
+            "unit": wait.unit,
+        }
+        if seen and usable_battery(_CHARGING_STATUS, wait.value):
+            self._battery_streamed.setdefault(vin, set()).add(_CHARGING_STATUS)
+        return True
+
+    @staticmethod
+    def _log_statuses(vin: str, first: Any, second: Any) -> None:
+        # Nothing else shows what a car that sends two has sent (#92).
+        _LOGGER.debug(
+            "Data Hub %s sent two charging statuses for one time: %s and %s",
+            vehicle_label(vin),
+            first,
+            second,
+        )
 
     def _range(self, vin: str, name: str) -> RangeLog:
         logs = self._ranges.setdefault(vin, {})

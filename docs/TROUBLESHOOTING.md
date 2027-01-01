@@ -126,8 +126,8 @@ figures is the same as before, the wrong one of the two can show until the next 
 An I-Pace streams its charging status twice in every report, and one of the two says it is not
 connected. From 3.0.2, which added the battery stream, up to 3.0.5 the last of the two was shown, so
 **Charging status**, **Plugged in** and **EVCC status** went to unplugged with each report and came
-back with each read. Versions after it keep the one that says more. Unplugging still shows as soon as
-the car reports it.
+back with each read. Versions after it keep the one that says more, and wait 10 seconds for a second
+before they show an unplugging.
 
 ## "Distances are in miles, or a unit I changed goes back"
 

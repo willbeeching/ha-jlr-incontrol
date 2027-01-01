@@ -272,9 +272,12 @@ the user-facing detail; what matters when changing the code:
   An I-Pace streams `Charging.Status` twice in every report, same millisecond
   (#92, 1 January 2027). Its owner saw NOTCONNECTED after each report and CHARGING
   after each read; the two values themselves were not captured, and are logged at
-  debug from 3.0.6. Of two for one time, `says_less` passes over not
-  connected or no reading. Never hold back one that comes alone for that, or a
-  real unplugging shows late. `StateOfChargeRate` comes twice as well, on that car
+  debug from 3.0.6. Of two for one time the one that says more is kept
+  (`status_weight`: a state, then unplugged, then nothing), and one that says less
+  than what is on show waits `OTHER_STATUS_SECONDS` for another of its report,
+  which may come in a message of its own. On every car: nothing in the first says
+  that there is a second, and an unplugging shown for a moment sets off
+  automations. `StateOfChargeRate` comes twice as well, on that car
   and a Range Rover Sport PHEV, and which of those to believe is not known.
   `_battery_streams` judges `current_values`, so it cannot differ from what is
   shown.

@@ -294,18 +294,19 @@ def _says(name: str, value: Any) -> tuple[bool | None, bool | None]:
     return (False, False) if word == "FALSE" else (None, None)
 
 
-def says_less(name: str, value: Any, other: Any) -> bool:
-    """Whether a reading gives way to another of the same name and time.
+def status_weight(value: Any) -> int:
+    """How much a charging status says: 2 for a state, 1 for unplugged, 0 nothing.
 
     An I-Pace streams its charging status twice in every report, stamped the
     same millisecond. The last was kept, and read not connected all through a
-    charge, until each EV read put charging back (#92). One of two that is not
-    connected, or no reading, is not the one that knows.
+    charge, until each EV read put charging back (#92). Of two for one time the
+    one that says more is the one that knows.
     """
-    if name != _CHARGING_STATUS:
-        return False
-    nothing = ("NOTCONNECTED", *_NO_READING)
-    return _text(value).upper() in nothing and _text(other).upper() not in nothing
+    # None as text is "NONE", a status nobody has heard of.
+    word = "" if value is None else _text(value).upper()
+    if word in _NO_READING:
+        return 0
+    return 1 if word == "NOTCONNECTED" else 2
 
 
 def _disagree(first: bool | None, second: bool | None) -> bool:

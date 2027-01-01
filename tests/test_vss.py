@@ -13,6 +13,7 @@ import pytest
 from custom_components.jlr_incontrol.vss import (
     current_values,
     signals_to_position,
+    status_weight,
     to_attributes,
     to_position,
     to_status,
@@ -351,6 +352,18 @@ def held(*readings: tuple[str, object, int | None]) -> dict[str, dict[str, objec
 
 def kept(*readings: tuple[str, object, int | None]) -> set[str]:
     return {name.removeprefix(BATTERY) for name in current_values(held(*readings))}
+
+
+class TestHowMuchAStatusSays:
+    """Of two for one time the one that says more is kept (#92)."""
+
+    def test_a_state_beats_unplugged_which_beats_nothing(self) -> None:
+        states = ("CHARGING", "charging", "PAUSED", "FAULT", "INITIALIZATION", "NEW")
+        assert {status_weight(word) for word in states} == {2}
+        assert {status_weight(w) for w in ("NOTCONNECTED", "NotConnected")} == {1}
+        # None was read as a status called "NONE", and beat them all.
+        for nothing in (None, "", "UNKNOWN", "unknown", "NO MESSAGE"):
+            assert status_weight(nothing) == 0
 
 
 class TestCurrentValues:
