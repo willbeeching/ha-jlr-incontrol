@@ -12,7 +12,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from datetime import timedelta
-from itertools import product
+from itertools import permutations, product
 from typing import Any
 
 import pytest
@@ -637,6 +637,52 @@ class TestAnUnlockAheadOfItsDisarm:
         assert state(hass, "binary_sensor", "doors_locked") == "off"
 
 
+def send_statuses(link: Any, clock: str, *messages: tuple[str | None, ...]) -> None:
+    """Charging statuses of one report, each tuple in a message of its own."""
+    for words in messages:
+        message = [
+            {
+                "dataType": "string",
+                "vssIdentifier": datahub_link._CHARGING_STATUS,
+                "signalTimestamp": f"2026-11-07T{clock}Z",
+                "signalValue": word,
+            }
+            for word in words
+        ]
+        link._on_message(
+            f"account/acct-1/vehicles/{KEPT}/ev", json.dumps(message).encode()
+        )
+
+
+def published(hass: HomeAssistant) -> list[str]:
+    """Every state the three entities go on to publish, as it happens."""
+    seen: list[str] = []
+    entities = {
+        state_id(hass, platform, key): key
+        for platform, key in (
+            ("sensor", "ev_charging_status"),
+            ("binary_sensor", "ev_plugged_in"),
+            ("sensor", "evcc_status"),
+        )
+    }
+
+    @callback
+    def changed(event: Any) -> None:
+        if key := entities.get(event.data["entity_id"]):
+            seen.append(f"{key}={event.data['new_state'].state}")
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, changed)
+    return seen
+
+
+async def wait_over(hass: HomeAssistant) -> None:
+    async_fire_time_changed(
+        hass,
+        dt_util.utcnow() + timedelta(seconds=datahub_link.OTHER_STATUS_SECONDS + 1),
+    )
+    await hass.async_block_till_done()
+
+
 def charging_status_only(status: str) -> dict[str, Any]:
     """An I-Pace's battery with its charging status and nothing on the plug."""
     return {
@@ -683,52 +729,6 @@ class TestACarThatSaysNothingOfThePlug:
         assert state(hass, "binary_sensor", "ev_plugged_in") == plugged
         assert state(hass, "sensor", "evcc_status") == letter
 
-    @staticmethod
-    def _sent(link: Any, clock: str, *messages: tuple[str | None, ...]) -> None:
-        """Charging statuses of one report, each tuple in a message of its own."""
-        for words in messages:
-            message = [
-                {
-                    "dataType": "string",
-                    "vssIdentifier": datahub_link._CHARGING_STATUS,
-                    "signalTimestamp": f"2026-11-07T{clock}Z",
-                    "signalValue": word,
-                }
-                for word in words
-            ]
-            link._on_message(
-                f"account/acct-1/vehicles/{KEPT}/ev", json.dumps(message).encode()
-            )
-
-    @staticmethod
-    def _published(hass: HomeAssistant) -> list[str]:
-        """Every state the three entities go on to publish, as it happens."""
-        seen: list[str] = []
-        entities = {
-            state_id(hass, platform, key): key
-            for platform, key in (
-                ("sensor", "ev_charging_status"),
-                ("binary_sensor", "ev_plugged_in"),
-                ("sensor", "evcc_status"),
-            )
-        }
-
-        @callback
-        def changed(event: Any) -> None:
-            if key := entities.get(event.data["entity_id"]):
-                seen.append(f"{key}={event.data['new_state'].state}")
-
-        hass.bus.async_listen(EVENT_STATE_CHANGED, changed)
-        return seen
-
-    @staticmethod
-    async def _wait_over(hass: HomeAssistant) -> None:
-        async_fire_time_changed(
-            hass,
-            dt_util.utcnow() + timedelta(seconds=datahub_link.OTHER_STATUS_SECONDS + 1),
-        )
-        await hass.async_block_till_done()
-
     @pytest.mark.parametrize("snapshot", [charging_status_only("CHARGING")])
     async def test_two_statuses_in_one_report_never_show_it_unplugged(
         self, hass: HomeAssistant, entry: MockConfigEntry
@@ -738,23 +738,23 @@ class TestACarThatSaysNothingOfThePlug:
         # shown on the way counts, as an automation acts on it.
         link = entry.runtime_data.datahub
         assert link is not None
-        seen = self._published(hass)
+        seen = published(hass)
         minute = 0
         words = ("CHARGING", "NOTCONNECTED", "UNKNOWN", None)
         for count in (1, 2, 3, 4):
             for sent in product(words, repeat=count):
                 minute += 2
                 clock = f"{10 + minute // 60:02}:{minute % 60:02}"
-                self._sent(link, f"{clock}:00", ("CHARGING",))
+                send_statuses(link, f"{clock}:00", ("CHARGING",))
                 await hass.async_block_till_done()
                 assert state(hass, "sensor", "ev_charging_status") == "charging"
                 seen.clear()
                 for word in sent:
-                    self._sent(link, f"{clock}:30", (word,))
+                    send_statuses(link, f"{clock}:30", (word,))
                     await hass.async_block_till_done()
                 # Nothing until it is known whether another is coming.
                 assert seen == [], sent
-                await self._wait_over(hass)
+                await wait_over(hass)
                 if "CHARGING" in sent:
                     assert seen == [], sent
                 elif "NOTCONNECTED" in sent:
@@ -788,9 +788,9 @@ class TestACarThatSaysNothingOfThePlug:
     ) -> None:
         link = entry.runtime_data.datahub
         assert link is not None
-        seen = self._published(hass)
+        seen = published(hass)
         for clock in ("10:00:00", "10:05:00"):
-            self._sent(link, clock, sent)
+            send_statuses(link, clock, sent)
             await hass.async_block_till_done()
             assert state(hass, "sensor", "ev_charging_status") == status
             assert link._status_waits == {}
@@ -802,36 +802,71 @@ class TestACarThatSaysNothingOfThePlug:
     ) -> None:
         link = entry.runtime_data.datahub
         assert link is not None
-        seen = self._published(hass)
+        seen = published(hass)
         unplugged = [
             "ev_charging_status=not_connected",
             "ev_plugged_in=off",
             "evcc_status=A",
         ]
         # Both of the report's say so, then ten seconds.
-        self._sent(link, "10:05:00", ("NOTCONNECTED", "NOTCONNECTED"))
+        send_statuses(link, "10:05:00", ("NOTCONNECTED", "NOTCONNECTED"))
         await hass.async_block_till_done()
         assert seen == []
         # A late one from before it changes nothing, nor leaves a wait behind.
-        self._sent(link, "10:04:00", ("NOTCONNECTED",))
-        await self._wait_over(hass)
+        send_statuses(link, "10:04:00", ("NOTCONNECTED",))
+        await wait_over(hass)
         assert sorted(seen) == unplugged
         held = link.signals[KEPT][datahub_link._CHARGING_STATUS]
         assert held["time"].minute == 5
         # And it is not waited for twice.
         seen.clear()
-        self._sent(link, "10:05:00", ("NOTCONNECTED",))
-        self._sent(link, "10:10:00", ("NOTCONNECTED",))
-        await self._wait_over(hass)
+        send_statuses(link, "10:05:00", ("NOTCONNECTED",))
+        send_statuses(link, "10:10:00", ("NOTCONNECTED",))
+        await wait_over(hass)
         assert seen == []
-        # Nor does a newer report have to wait for the older one's ten seconds.
-        self._sent(link, "10:15:00", ("CHARGING",))
+        # Two reports in a row that say so are one unplugging.
+        send_statuses(link, "10:15:00", ("CHARGING",))
         await hass.async_block_till_done()
         seen.clear()
-        self._sent(link, "10:20:00", ("NOTCONNECTED",))
-        self._sent(link, "10:20:05", ("NOTCONNECTED",))
+        send_statuses(link, "10:20:00", ("NOTCONNECTED",))
+        send_statuses(link, "10:20:05", ("NOTCONNECTED",))
         await hass.async_block_till_done()
+        assert seen == []
+        await wait_over(hass)
         assert sorted(seen) == unplugged
+
+    @pytest.mark.parametrize("snapshot", [charging_status_only("CHARGING")])
+    async def test_reports_delivered_across_each_other_wait_each_for_their_own(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        # A newer report's not connected was taken to end the older one's wait,
+        # and showed it: JLR had only delivered the two across each other.
+        link = entry.runtime_data.datahub
+        assert link is not None
+        seen = published(hass)
+        both, off = ("CHARGING", "NOTCONNECTED"), ("NOTCONNECTED", "NOTCONNECTED")
+        minute = 0
+        for older, newer in product((both, off), repeat=2):
+            messages = [*((0, w) for w in older), *((1, w) for w in newer)]
+            for order in sorted(set(permutations(messages))):
+                minute += 3
+                clock = [
+                    f"{10 + m // 60:02}:{m % 60:02}:00" for m in (minute, minute + 1)
+                ]
+                base = f"{10 + (minute - 1) // 60:02}:{(minute - 1) % 60:02}:00"
+                send_statuses(link, base, ("CHARGING",))
+                await hass.async_block_till_done()
+                assert state(hass, "sensor", "ev_charging_status") == "charging"
+                seen.clear()
+                for report, word in order:
+                    send_statuses(link, clock[report], (word,))
+                    await hass.async_block_till_done()
+                assert seen == [], order
+                await wait_over(hass)
+                # What the newer of the two says, and only where it does.
+                assert seen.count("ev_plugged_in=off") == (newer is off), order
+                assert seen.count("ev_plugged_in=on") == 0, order
+                assert link._status_waits == {}
 
     @pytest.mark.parametrize("snapshot", [charging_status_only("CHARGING")])
     @pytest.mark.parametrize(
@@ -842,7 +877,7 @@ class TestACarThatSaysNothingOfThePlug:
     ) -> None:
         link = entry.runtime_data.datahub
         assert link is not None
-        self._sent(link, "10:00:00", ("NOTCONNECTED",))
+        send_statuses(link, "10:00:00", ("NOTCONNECTED",))
         link._merge(
             KEPT,
             {
@@ -855,7 +890,7 @@ class TestACarThatSaysNothingOfThePlug:
             },
             battery=True,
         )
-        await self._wait_over(hass)
+        await wait_over(hass)
         assert state(hass, "binary_sensor", "ev_plugged_in") == plugged
 
     @pytest.mark.parametrize("snapshot", [charging_status_only("CHARGING")])
@@ -864,7 +899,7 @@ class TestACarThatSaysNothingOfThePlug:
     ) -> None:
         link = entry.runtime_data.datahub
         assert link is not None
-        self._sent(link, "10:00:00", ("NOTCONNECTED",))
+        send_statuses(link, "10:00:00", ("NOTCONNECTED",))
         assert link._status_waits
         # The test harness fails a timer left behind.
         assert await hass.config_entries.async_unload(entry.entry_id)
@@ -916,6 +951,45 @@ class TestACarThatSaysNothingOfThePlug:
             kept = registry.async_get(entity_id)
             assert kept is not None
             assert kept.name == "Wallbox"
+
+
+@pytest.mark.usefixtures("car")
+@pytest.mark.parametrize("fuel", ["petrol plug-in hybrid"])
+@pytest.mark.parametrize(
+    ("ev_answer", "shown"),
+    [
+        (ev_endpoint(True, True), "charging"),
+        (ev_endpoint(False, True), "not_charging"),
+    ],
+)
+async def test_a_status_worked_out_from_the_flags_is_not_lost_for_a_moment(
+    hass: HomeAssistant, entry: MockConfigEntry, shown: str
+) -> None:
+    """A car that has sent no status, until the stream's first two.
+
+    The wait was for a status of the car's own on show. With none, the first not
+    connected was shown until the second came.
+    """
+    link = entry.runtime_data.datahub
+    assert link is not None
+    assert datahub_link._CHARGING_STATUS not in link.signals[KEPT]
+    assert state(hass, "sensor", "ev_charging_status") == shown
+    seen = published(hass)
+    send_statuses(link, "10:00:00", ("NOTCONNECTED",))
+    await hass.async_block_till_done()
+    assert seen == []
+    send_statuses(link, "10:00:00", ("CHARGING",))
+    await hass.async_block_till_done()
+    assert "ev_plugged_in=off" not in seen
+    assert state(hass, "sensor", "ev_charging_status") == "charging"
+    # Alone it is an unplugging like any other.
+    seen.clear()
+    send_statuses(link, "10:05:00", ("NOTCONNECTED",))
+    await hass.async_block_till_done()
+    assert seen == []
+    await wait_over(hass)
+    assert state(hass, "binary_sensor", "ev_plugged_in") == "off"
+    assert state(hass, "sensor", "evcc_status") == "A"
 
 
 @pytest.mark.usefixtures("car")

@@ -586,9 +586,16 @@ class TestTheStatusTimer:
         hass: HomeAssistant,
         entry: MockConfigEntry,
         hub: Doubles,
+        monkeypatch: pytest.MonkeyPatch,
         name: str,
         value: str | None,
     ) -> None:
+        def over(hass: HomeAssistant, delay: float, action: Any) -> Any:
+            action(None)
+            return lambda: None
+
+        # Its wait for a better one of the same report, over as it begins.
+        monkeypatch.setattr(datahub_link, "async_call_later", over)
         link, pause = await self._plug_in(hass, entry, hub)
         self._fresh(link, self.CHARGE, 70, "2026-11-07T11:00Z")
         signal = f"Vehicle.Powertrain.TractionBattery.Charging.{name}"

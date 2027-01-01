@@ -1058,10 +1058,10 @@ class TestRefresh:
 
 @pytest.fixture
 def no_other_unit_comes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The wait for a range in its other unit, over as soon as it begins.
+    """The wait for a range's other unit, or a status's other, over at once.
 
-    For what is shown once it is. The wait itself is timed on the sensor, in
-    test_datahub_source.
+    For what is shown once it is. The waits themselves are timed on the sensors,
+    in test_datahub_source and test_datahub_readings.
     """
 
     def over(hass: HomeAssistant, delay: float, action: Any) -> Callable[[], None]:
@@ -4119,6 +4119,7 @@ class TestTheNewerReadingWins:
         assert seen[-1]["EV_IS_PLUGGED_IN"] == plugged.upper()
         assert seen[-1]["EV_IS_CHARGING"] == charging.upper()
 
+    @pytest.mark.usefixtures("no_other_unit_comes")
     async def test_a_newer_stream_beats_the_read(
         self, hass: HomeAssistant, linked: MockConfigEntry, hub: Doubles
     ) -> None:

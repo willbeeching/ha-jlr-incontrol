@@ -765,7 +765,6 @@ def _shape(decoded: Any) -> str:
 class _StatusWait:
     """A charging status held off show, and what ends its wait."""
 
-    when: datetime
     value: Any
     unit: Any
     cancel: CALLBACK_TYPE = lambda: None
@@ -904,8 +903,11 @@ class DataHubLink:
         # Each car's distances, as streamed and as read, and which unit the
         # stream turns out to send them in.
         self._ranges: dict[str, dict[str, RangeLog]] = {}
-        # Per car, a charging status waiting for a better one of its report.
-        self._status_waits: dict[str, _StatusWait] = {}
+        # Charging statuses waiting for a better one of their report, each by
+        # its car and the report's time. A report's own: taken as a sign that no
+        # more would come for the one before, a second one's not connected showed
+        # the first's, when JLR had only delivered the two across each other.
+        self._status_waits: dict[tuple[str, datetime], _StatusWait] = {}
         # What ends each wait for a range in its other unit.
         self._range_waits: dict[tuple[str, str, datetime], CALLBACK_TYPE] = {}
         self._status_refused: set[str] = set()
@@ -2269,11 +2271,6 @@ class DataHubLink:
                 else:
                     self.stats["unconverted"] += 1
                 continue
-            if name == _CHARGING_STATUS and when:
-                waiting = self._status_waits.get(vin)
-                if waiting and when > waiting.when:
-                    # A newer report: no more are coming for the last.
-                    self._end_status_wait(vin)
             held = self.signals.get(vin, {}).get(name, {}).get("time")
             if held and (when is None or when < held):
                 # Delivered late: JLR send out of order. An "unlocked" from
@@ -2402,57 +2399,45 @@ class DataHubLink:
         ends the wait. The same again is JLR sending it twice, and does not.
         """
         weight = status_weight(value)
-        waiting = self._status_waits.get(vin)
-        if waiting and waiting.when == when:
+        if waiting := self._status_waits.get((vin, when)):
             self._log_statuses(vin, waiting.value, value)
             if weight == 2:
                 waiting.cancel()
-                del self._status_waits[vin]
+                del self._status_waits[vin, when]
                 return False
             if weight > status_weight(waiting.value):
                 waiting.value = value
             return True
-        if waiting and when < waiting.when and weight < 2:
-            # Late, and of a report before the one that waits.
-            return True
-        shown = self.signals.get(vin, {}).get(_CHARGING_STATUS)
-        if (
-            weight == 2
-            or shown is None
-            or status_weight(shown["value"]) == weight
-            or shown.get("time") == when
-        ):
+        # As it is shown, which may be worked out from the charging and plug
+        # flags of a car that has sent no status: judged on the status alone, the
+        # first not connected of one of those was shown at once.
+        shown = to_status(current_values(self.signals.get(vin, {})), None)
+        if weight in (2, status_weight(shown.get("EV_CHARGING_STATUS"))):
             return False
-        wait = self._status_waits[vin] = _StatusWait(when, value, unit)
+        wait = self._status_waits[vin, when] = _StatusWait(value, unit)
         wait.cancel = async_call_later(
-            self.hass, OTHER_STATUS_SECONDS, partial(self._status_came_alone, vin)
+            self.hass,
+            OTHER_STATUS_SECONDS,
+            partial(self._status_came_alone, vin, when),
         )
         return True
 
     @callback
-    def _status_came_alone(self, vin: str, _: Any) -> None:
-        """Nothing better followed, so the car is off its cable."""
-        if self._end_status_wait(vin):
-            self._emit(vin)
-
-    def _end_status_wait(self, vin: str) -> bool:
-        """Take the status that waited, unless a read has overtaken it."""
-        wait = self._status_waits.pop(vin, None)
-        if wait is None:
-            return False
-        wait.cancel()
+    def _status_came_alone(self, vin: str, when: datetime, _: Any) -> None:
+        """Nothing better followed, so it is taken, unless overtaken since."""
+        wait = self._status_waits.pop((vin, when))
         signals = self.signals.setdefault(vin, {})
         seen = signals.get(_CHARGING_STATUS, {}).get("time")
-        if seen and seen >= wait.when:
-            return False
+        if seen and seen >= when:
+            return
         signals[_CHARGING_STATUS] = {
             "value": wait.value,
-            "time": wait.when,
+            "time": when,
             "unit": wait.unit,
         }
         if seen and usable_battery(_CHARGING_STATUS, wait.value):
             self._battery_streamed.setdefault(vin, set()).add(_CHARGING_STATUS)
-        return True
+        self._emit(vin)
 
     @staticmethod
     def _log_statuses(vin: str, first: Any, second: Any) -> None:

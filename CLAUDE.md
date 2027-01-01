@@ -275,7 +275,10 @@ the user-facing detail; what matters when changing the code:
   debug from 3.0.6. Of two for one time the one that says more is kept
   (`status_weight`: a state, then unplugged, then nothing), and one that says less
   than what is on show waits `OTHER_STATUS_SECONDS` for another of its report,
-  which may come in a message of its own. On every car: nothing in the first says
+  which may come in a message of its own. What is on show is the status as worked
+  out, flags and all, and each report waits for its own (`_status_waits`): a newer
+  one says nothing of whether the last is complete, as JLR deliver across each
+  other. On every car: nothing in the first says
   that there is a second, and an unplugging shown for a moment sets off
   automations. `StateOfChargeRate` comes twice as well, on that car
   and a Range Rover Sport PHEV, and which of those to believe is not known.
