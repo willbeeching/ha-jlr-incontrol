@@ -2427,8 +2427,17 @@ class DataHubLink:
         """Nothing better followed, so it is taken, unless overtaken since."""
         wait = self._status_waits.pop((vin, when))
         signals = self.signals.setdefault(vin, {})
-        seen = signals.get(_CHARGING_STATUS, {}).get("time")
-        if seen and seen >= when:
+        held = signals.get(_CHARGING_STATUS, {})
+        seen = held.get("time")
+        # One of the same time only where it says as much: an UNKNOWN shown while
+        # this waited kept a real unplugging from ever being shown.
+        if seen and (
+            seen > when
+            or (
+                seen == when
+                and status_weight(held["value"]) >= status_weight(wait.value)
+            )
+        ):
             return
         signals[_CHARGING_STATUS] = {
             "value": wait.value,

@@ -836,6 +836,49 @@ class TestACarThatSaysNothingOfThePlug:
         assert sorted(seen) == unplugged
 
     @pytest.mark.parametrize("snapshot", [charging_status_only("CHARGING")])
+    @pytest.mark.parametrize("before", ["CHARGING", "NOTCONNECTED", "UNKNOWN", None])
+    async def test_the_order_of_a_reports_statuses_decides_nothing(
+        self, hass: HomeAssistant, entry: MockConfigEntry, before: str | None
+    ) -> None:
+        # From unknown, an unplugging was lost where another unknown came first
+        # and shown where it came second.
+        link = entry.runtime_data.datahub
+        assert link is not None
+        seen = published(hass)
+        reads = {
+            "CHARGING": ("charging", "on"),
+            "NOTCONNECTED": ("not_connected", "off"),
+        }
+        words = ("CHARGING", "NOTCONNECTED", "UNKNOWN", None)
+        minute = 0
+        for count in (1, 2, 3):
+            for sent in product(words, repeat=count):
+                minute += 2
+                clock = f"{10 + minute // 60:02}:{minute % 60:02}"
+                send_statuses(link, f"{clock}:00", (before,))
+                await wait_over(hass)
+                nothing = (STATE_UNKNOWN, STATE_UNKNOWN)
+                assert self._read(hass) == reads.get(before, nothing)
+                seen.clear()
+                for word in sent:
+                    send_statuses(link, f"{clock}:30", (word,))
+                    await hass.async_block_till_done()
+                await wait_over(hass)
+                best = next((word for word in words[:2] if word in sent), None)
+                assert self._read(hass) == reads.get(best, nothing), sent
+                # And never unplugged on the way to anything else.
+                if best != "NOTCONNECTED":
+                    assert "ev_plugged_in=off" not in seen, sent
+                assert link._status_waits == {}
+
+    @staticmethod
+    def _read(hass: HomeAssistant) -> tuple[str | None, str | None]:
+        return (
+            state(hass, "sensor", "ev_charging_status"),
+            state(hass, "binary_sensor", "ev_plugged_in"),
+        )
+
+    @pytest.mark.parametrize("snapshot", [charging_status_only("CHARGING")])
     async def test_reports_delivered_across_each_other_wait_each_for_their_own(
         self, hass: HomeAssistant, entry: MockConfigEntry
     ) -> None:
