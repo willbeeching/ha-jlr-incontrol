@@ -91,6 +91,7 @@ from .vss import (
     _text,
     current_values,
     outranked_readings,
+    says_less,
     signals_to_position,
     to_attributes,
     to_position,
@@ -2301,6 +2302,16 @@ class DataHubLink:
                 self.stats["unconverted"] += 1
                 _LOGGER.debug(
                     "Data Hub %s %s not taken, in %s", vehicle_label(vin), name, unit
+                )
+                continue
+            if when and when == held and says_less(name, value, before["value"]):
+                # Both, as nothing else shows what the car sent.
+                _LOGGER.debug(
+                    "Data Hub %s %s: %s kept over %s of the same time",
+                    vehicle_label(vin),
+                    name,
+                    before["value"],
+                    value,
                 )
                 continue
             # A redelivery is the same reading, and keeps the true charge that

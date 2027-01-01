@@ -121,6 +121,14 @@ Some cars stream the charging rate twice in one report, in km per hour and again
 Versions after it keep the km one. If the car corrects a rate within one report and one of the new
 figures is the same as before, the wrong one of the two can show until the next report.
 
+## "Charging status flips to not connected during a charge"
+
+An I-Pace streams its charging status twice in every report, and one of the two says it is not
+connected. From 3.0.2, which added the battery stream, up to 3.0.5 the last of the two was shown, so
+**Charging status**, **Plugged in** and **EVCC status** went to unplugged with each report and came
+back with each read. Versions after it keep the one that says more. Unplugging still shows as soon as
+the car reports it.
+
 ## "Distances are in miles, or a unit I changed goes back"
 
 Before 1.8.0 every distance sensor was created in miles whatever your unit system, and a unit

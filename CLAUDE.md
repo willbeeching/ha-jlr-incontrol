@@ -269,6 +269,13 @@ the user-facing detail; what matters when changing the code:
   charge gives way to a valid one at any age, and reads `UNKNOWN`, never
   missing, when there is none: a car with no charge key is set up without its
   battery entities.
+  An I-Pace streams `Charging.Status` twice in every report, same millisecond
+  (#92, 1 January 2027). Its owner saw NOTCONNECTED after each report and CHARGING
+  after each read; the two values themselves were not captured, and are logged at
+  debug from 3.0.6. Of two for one time, `says_less` passes over not
+  connected or no reading. Never hold back one that comes alone for that, or a
+  real unplugging shows late. `StateOfChargeRate` comes twice as well, on that car
+  and a Range Rover Sport PHEV, and which of those to believe is not known.
   `_battery_streams` judges `current_values`, so it cannot differ from what is
   shown.
   What a car reports and what JLR say it is decide only which entities it is

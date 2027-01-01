@@ -678,6 +678,84 @@ class TestACarThatSaysNothingOfThePlug:
         assert state(hass, "binary_sensor", "ev_plugged_in") == plugged
         assert state(hass, "sensor", "evcc_status") == letter
 
+    @pytest.mark.parametrize("snapshot", [charging_status_only("CHARGING")])
+    @pytest.mark.parametrize("apart", [False, True], ids=["one message", "two"])
+    @pytest.mark.parametrize(
+        ("sent", "status", "plugged", "letter"),
+        [
+            (("CHARGING", "NOTCONNECTED"), "charging", "on", "C"),
+            (("NOTCONNECTED", "CHARGING"), "charging", "on", "C"),
+            (("FULLYCHARGED", "NOTCONNECTED"), "fully_charged", "on", "B"),
+            (("CHARGING", "UNKNOWN"), "charging", "on", "C"),
+            # Sent twice more, as JLR do.
+            (("CHARGING", "NOTCONNECTED") * 2, "charging", "on", "C"),
+            # Unplugged for real, which is said at once.
+            (("NOTCONNECTED", "NOTCONNECTED"), "not_connected", "off", "A"),
+            (("NOTCONNECTED",), "not_connected", "off", "A"),
+            # Two that both know: the last given, as for any reading.
+            (("CHARGING", "PAUSED"), "paused", "on", "B"),
+        ],
+    )
+    async def test_a_status_sent_twice_in_one_report_is_the_one_that_knows(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        apart: bool,
+        sent: tuple[str, ...],
+        status: str,
+        plugged: str,
+        letter: str,
+    ) -> None:
+        # #92: it read not connected from each report until the next EV read.
+        link = entry.runtime_data.datahub
+        assert link is not None
+        for clock in ("10:00:00", "10:05:00"):
+            items = [
+                {
+                    "dataType": "string",
+                    "vssIdentifier": (
+                        "Vehicle.Powertrain.TractionBattery.Charging.Status"
+                    ),
+                    "signalTimestamp": f"2026-11-07T{clock}Z",
+                    "signalValue": word,
+                }
+                for word in sent
+            ]
+            for message in [[item] for item in items] if apart else [items]:
+                link._on_message(
+                    f"account/acct-1/vehicles/{KEPT}/ev", json.dumps(message).encode()
+                )
+            await hass.async_block_till_done()
+            assert state(hass, "sensor", "ev_charging_status") == status
+            assert state(hass, "binary_sensor", "ev_plugged_in") == plugged
+            assert state(hass, "sensor", "evcc_status") == letter
+
+    @pytest.mark.parametrize("snapshot", [charging_status_only("CHARGING")])
+    async def test_unplugging_shows_with_the_report_after_a_charge(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ) -> None:
+        link = entry.runtime_data.datahub
+        assert link is not None
+        for clock, sent, plugged in (
+            ("10:00:00", ("CHARGING", "NOTCONNECTED"), "on"),
+            ("10:05:00", ("NOTCONNECTED", "NOTCONNECTED"), "off"),
+        ):
+            message = [
+                {
+                    "vssIdentifier": (
+                        "Vehicle.Powertrain.TractionBattery.Charging.Status"
+                    ),
+                    "signalTimestamp": f"2026-11-07T{clock}Z",
+                    "signalValue": word,
+                }
+                for word in sent
+            ]
+            link._on_message(
+                f"account/acct-1/vehicles/{KEPT}/ev", json.dumps(message).encode()
+            )
+            await hass.async_block_till_done()
+            assert state(hass, "binary_sensor", "ev_plugged_in") == plugged
+
     @pytest.mark.parametrize("snapshot", [charging_status_only("FAULT")])
     async def test_a_fault_first_reads_unknown_then_the_plug(
         self, hass: HomeAssistant, entry: MockConfigEntry
